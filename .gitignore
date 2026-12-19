@@ -1,0 +1,35 @@
+# Секреты и переменные окружения (строго вне репозитория по 152-ФЗ и ТЗ)
+.env
+.env.*
+!.env.example
+
+# Python (Backend)
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+.pytest_cache/
+
+# Node.js / React / Vue (Frontend)
+node_modules/
+dist/
+build/
+.next/
+npm-debug.log*
+yarn-error.log*
+
+# Базы данных и загруженные файлы (материалы, PDF, DOCX)
+*.sqlite3
+*.db
+postgres_data/
+uploads/
+media/
+generated_docs/
+
+# Системные файлы и настройки редакторов
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
