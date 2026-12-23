@@ -3,10 +3,7 @@ import {
   ApplicationCreatePayload,
 } from '../types/application';
 
-declare const process: { env: Record<string, string | undefined> };
-
-export const API_BASE_URL =
-  process.env.API_BASE_URL || 'http://localhost:8000';
+export const API_BASE_URL = 'http://localhost:8000';
 
 export async function checkHealth(): Promise<boolean> {
   const response = await fetch(`${API_BASE_URL}/health`);
