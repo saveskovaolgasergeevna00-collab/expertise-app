@@ -1,0 +1,95 @@
+:root {
+  --sirius-teal: #009eb3;
+  --sirius-teal-hover: #008294;
+  --sirius-ink: #111827;
+  --sirius-muted: #6b7280;
+  --sirius-border: #e5e7eb;
+  --sirius-bg: #f9fafb;
+}
+
+body {
+  margin: 0;
+  background: var(--sirius-bg);
+  color: var(--sirius-ink);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.app-topbar {
+  border-bottom: 1px solid var(--sirius-border);
+  background: #ffffff;
+}
+
+.app-topbar__inner {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 0.75rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+}
+
+.app-topbar__logo {
+  height: 34px;
+  width: auto;
+  display: block;
+}
+
+.app-topbar__service {
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--sirius-muted);
+}
+
+.app-page {
+  max-width: 960px;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 3rem;
+}
+
+.app-list {
+  background: #ffffff;
+  border: 1px solid var(--sirius-border);
+  border-radius: 4px;
+  display: flex;
+  flex-direction: column;
+}
+
+.app-state {
+  background: #ffffff;
+  border: 1px solid var(--sirius-border);
+  border-radius: 4px;
+  padding: 2rem 1.5rem;
+  text-align: center;
+  font-size: 0.9rem;
+  color: var(--sirius-muted);
+}
+
+.app-state--error {
+  border-color: #fca5a5;
+  color: #b91c1c;
+  margin-bottom: 1rem;
+  padding: 0.875rem 1.25rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  text-align: left;
+}
+
+.app-retry-btn {
+  padding: 0.35rem 0.75rem;
+  border: 1px solid #fca5a5;
+  border-radius: 3px;
+  background: #ffffff;
+  color: #b91c1c;
+  font-size: 0.8125rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.app-retry-btn:hover {
+  background: #fef2f2;
+}

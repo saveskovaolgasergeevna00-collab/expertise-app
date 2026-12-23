@@ -1,0 +1,21 @@
+{
+  "name": "ekspertiza-sirius-frontend",
+  "version": "0.1.0",
+  "private": true,
+  "source": "src/index.html",
+  "scripts": {
+    "start": "parcel src/index.html --port 3000",
+    "build": "parcel build src/index.html",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.12",
+    "@types/react-dom": "^18.3.7",
+    "parcel": "^2.12.0",
+    "typescript": "^5.6.3"
+  }
+}
