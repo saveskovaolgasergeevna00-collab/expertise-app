@@ -1,0 +1,225 @@
+import json
+import re
+from datetime import date, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session, joinedload
+
+from app.models.models import Application, ExpertProfile, User
+
+# Праздничные нерабочие дни РФ (2026-2027) для расчета 15 рабочих дней
+RU_HOLIDAYS_2026_2027: set[date] = {
+    # 2026
+    date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3), date(2026, 1, 4),
+    date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8),
+    date(2026, 2, 23), date(2026, 3, 8), date(2026, 3, 9),
+    date(2026, 5, 1), date(2026, 5, 9), date(2026, 5, 11),
+    date(2026, 6, 12), date(2026, 11, 4), date(2026, 12, 31),
+    # 2027
+    date(2027, 1, 1), date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 4),
+    date(2027, 1, 5), date(2027, 1, 6), date(2027, 1, 7), date(2027, 1, 8),
+    date(2027, 2, 23), date(2027, 3, 8),
+    date(2027, 5, 1), date(2027, 5, 3), date(2027, 5, 9), date(2027, 5, 10),
+    date(2027, 6, 12), date(2027, 6, 14), date(2027, 11, 4),
+}
+
+
+def is_working_day(day: date) -> bool:
+    return day.weekday() < 5 and day not in RU_HOLIDAYS_2026_2027
+
+
+def count_working_days(start_day: date, end_day: date) -> int:
+    if end_day <= start_day:
+        return 0
+    count = 0
+    cur = start_day + timedelta(days=1)
+    while cur <= end_day:
+        if is_working_day(cur):
+            count += 1
+        cur += timedelta(days=1)
+    return count
+
+
+def add_working_days(start_day: date, working_days: int) -> date:
+    cur = start_day
+    added = 0
+    while added < working_days:
+        cur += timedelta(days=1)
+        if is_working_day(cur):
+            added += 1
+    return cur
+
+
+def validate_publication_deadline(
+    publication_date: date,
+    today: date | None = None,
+    min_working_days: int = 15,
+) -> tuple[bool, int]:
+    ref_today = today or date.today()
+    days_left = count_working_days(ref_today, publication_date)
+    return days_left >= min_working_days, days_left
+
+
+def determine_route(direction: str) -> str:
+    normalized = " ".join(direction.lower().strip().split())
+    if normalized == "математическая робототехника":
+        return "A"
+    return "B"
+
+
+def _extract_surname_and_initials(full_or_short_name: str) -> tuple[str, str]:
+    cleaned = re.sub(r"[.,]", " ", full_or_short_name.strip().lower())
+    tokens = [t for t in cleaned.split() if t]
+    if not tokens:
+        return "", ""
+    # Вариант "И.П. Соколов" -> инициалы в начале, фамилия в конце
+    if len(tokens) >= 2 and all(len(t) == 1 for t in tokens[:-1]) and len(tokens[-1]) > 1:
+        surname = tokens[-1]
+        initials = "".join(t[0] for t in tokens[:-1])
+        return surname, initials
+    # Вариант "Соколов И.П." или "Соколов Иван Петрович"
+    surname = tokens[0]
+    initials = "".join(t[0] for t in tokens[1:3])
+    return surname, initials
+
+
+def names_match(name_a: str, name_b: str) -> bool:
+    s_a, init_a = _extract_surname_and_initials(name_a)
+    s_b, init_b = _extract_surname_and_initials(name_b)
+    if not s_a or not s_b or s_a != s_b:
+        return False
+    if init_a and init_b:
+        return init_a[0] == init_b[0] and (
+            len(init_a) == 1 or len(init_b) == 1 or init_a == init_b
+        )
+    return True
+
+
+def has_conflict_of_interest(
+    expert_user: User,
+    app: Application,
+    author_user: User | None = None,
+) -> tuple[bool, str]:
+    if author_user and (
+        expert_user.id == author_user.id
+        or names_match(expert_user.full_name, author_user.full_name)
+    ):
+        return True, f"Эксперт {expert_user.full_name} является автором материала"
+
+    try:
+        coauthors = json.loads(app.coauthors_json or "[]")
+    except json.JSONDecodeError:
+        coauthors = []
+    for coauthor in coauthors:
+        if isinstance(coauthor, str) and names_match(expert_user.full_name, coauthor):
+            return True, f"Эксперт {expert_user.full_name} указан в соавторах материала"
+
+    try:
+        editors = json.loads(app.editors_json or "[]")
+    except json.JSONDecodeError:
+        editors = []
+    for editor in editors:
+        if isinstance(editor, str) and names_match(expert_user.full_name, editor):
+            return True, f"Эксперт {expert_user.full_name} указан редактором материала"
+
+    return False, ""
+
+
+STATUS_LABELS_RU = {
+    "vacation": "в отпуске",
+    "business_trip": "в командировке",
+    "inactive": "неактивен",
+}
+
+
+def auto_select_commission(db: Session, app: Application) -> dict:
+    route = determine_route(app.direction)
+    author_user = db.get(User, app.author_id)
+
+    profiles = db.scalars(
+        select(ExpertProfile)
+        .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
+    ).all()
+
+    route_profiles = [
+        p for p in profiles
+        if p.user.is_active and route in [r.strip() for r in p.routes.split(",")]
+    ]
+    primary_profiles = [p for p in route_profiles if p.is_primary]
+    primary_profiles.sort(key=lambda p: (not p.is_chair, p.user_id))
+
+    selected: list[dict] = []
+    selected_ids: set[int] = set()
+    notes: list[str] = []
+
+    profile_by_user_id = {p.user_id: p for p in profiles}
+
+    for prof in primary_profiles:
+        primary_user = prof.user
+        conflict, conflict_msg = has_conflict_of_interest(primary_user, app, author_user)
+
+        if not conflict and prof.status == "available":
+            if primary_user.id not in selected_ids:
+                selected_ids.add(primary_user.id)
+                selected.append({
+                    "expert_id": primary_user.id,
+                    "full_name": primary_user.full_name,
+                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "replaced_expert_id": None,
+                    "replaced_expert_name": None,
+                    "assignment_reason": "Основной состав КВЭК",
+                })
+            continue
+
+        reason_prefix = (
+            f"Конфликт интересов ({conflict_msg})"
+            if conflict
+            else f"Отсутствие ({STATUS_LABELS_RU.get(prof.status, prof.status)})"
+        )
+        notes.append(f"Исключен {primary_user.full_name}: {reason_prefix}")
+
+        deputy = prof.deputy_user
+        if deputy and deputy.is_active:
+            dep_prof = profile_by_user_id.get(deputy.id)
+            dep_available = dep_prof is None or dep_prof.status == "available"
+            dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
+            if dep_available and not dep_conflict and deputy.id not in selected_ids:
+                selected_ids.add(deputy.id)
+                reason = f"Замена {primary_user.full_name}: {reason_prefix}"
+                selected.append({
+                    "expert_id": deputy.id,
+                    "full_name": deputy.full_name,
+                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "replaced_expert_id": primary_user.id,
+                    "replaced_expert_name": primary_user.full_name,
+                    "assignment_reason": reason,
+                })
+                notes.append(f"Назначен замещающий эксперт: {deputy.full_name}")
+
+    # Добор до минимального кворума 3 человека, если кто-то не мог быть заменен
+    if len(selected) < 3:
+        fallback_pool = route_profiles + [p for p in profiles if p not in route_profiles]
+        for prof in fallback_pool:
+            if len(selected) >= 3:
+                break
+            cand = prof.user
+            if not cand.is_active or prof.status != "available" or cand.id in selected_ids:
+                continue
+            cand_conflict, _ = has_conflict_of_interest(cand, app, author_user)
+            if cand_conflict:
+                continue
+            selected_ids.add(cand.id)
+            selected.append({
+                "expert_id": cand.id,
+                "full_name": cand.full_name,
+                "role_in_commission": "chair" if prof.is_chair else "member",
+                "replaced_expert_id": None,
+                "replaced_expert_name": None,
+                "assignment_reason": "Добор до минимального состава КВЭК (3 эксперта)",
+            })
+
+    return {
+        "route": route,
+        "members": selected,
+        "notes": notes,
+    }

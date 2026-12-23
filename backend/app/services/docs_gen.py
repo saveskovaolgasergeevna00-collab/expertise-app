@@ -1,0 +1,387 @@
+import glob
+import io
+import json
+from datetime import datetime
+from pathlib import Path
+
+from docx import Document
+from docx.enum.text import WD_ALIGN_PARAGRAPH
+from docx.shared import Pt
+from reportlab.lib.pagesizes import A4
+from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
+
+from app.models.models import Application, ExpertReview, User
+
+CHECKBOX_FORMULATIONS: dict[str, str] = {
+    "А": "А. Материалы не содержат сведений, составляющих государственную тайну, и не подлежат засекречиванию.",
+    "Б": "Б. Материалы не содержат сведений из списков контролируемых товаров и технологий; лицензия ФСТЭК России не требуется.",
+    "В": "В. Материалы содержат сведения, составляющие государственную, служебную или коммерческую тайну; открытая публикация запрещена.",
+    "Г": "Г. Материалы содержат сведения из списка контролируемых товаров и технологий; требуется лицензия ФСТЭК России или разрешение Комиссии по экспортному контролю.",
+    "Д": "Д. Требуется проведение дополнительной экспертизы во внешней организации или во ФСТЭК России.",
+    "Е": "Е. Возможен объект интеллектуальной собственности; рекомендуется оформление предварительной патентной заявки.",
+    "Ж": "Ж. Представленных сведений недостаточно; требуется дополнительная информация или возврат материалов автору.",
+}
+
+_FONT_REGISTERED = False
+
+
+def _ensure_cyrillic_fonts() -> tuple[str, str]:
+    global _FONT_REGISTERED
+    if _FONT_REGISTERED:
+        return "DejaVuSans", "DejaVuSans-Bold"
+
+    regular_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        *glob.glob("/usr/share/fonts/**/DejaVuSans.ttf", recursive=True),
+        *glob.glob("/usr/share/fonts/**/LiberationSans-Regular.ttf", recursive=True),
+    ]
+    bold_candidates = [
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        *glob.glob("/usr/share/fonts/**/DejaVuSans-Bold.ttf", recursive=True),
+        *glob.glob("/usr/share/fonts/**/LiberationSans-Bold.ttf", recursive=True),
+    ]
+
+    reg_path = next((p for p in regular_candidates if Path(p).exists()), None)
+    bold_path = next((p for p in bold_candidates if Path(p).exists()), None)
+
+    if reg_path:
+        pdfmetrics.registerFont(TTFont("DejaVuSans", reg_path))
+        if bold_path:
+            pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", bold_path))
+        else:
+            pdfmetrics.registerFont(TTFont("DejaVuSans-Bold", reg_path))
+        _FONT_REGISTERED = True
+        return "DejaVuSans", "DejaVuSans-Bold"
+
+    return "Helvetica", "Helvetica-Bold"
+
+
+def assemble_conclusion_text(
+    app: Application, reviews: list[ExpertReview]
+) -> tuple[str, str]:
+    codes: set[str] = set()
+    opinions: list[str] = []
+    for rev in reviews:
+        try:
+            rev_codes = json.loads(rev.checkboxes_json or "[]")
+            codes.update(str(c).strip().upper() for c in rev_codes)
+        except json.JSONDecodeError:
+            pass
+        if rev.motivated_opinion.strip():
+            opinions.append(rev.motivated_opinion.strip())
+
+    ordered_codes = [c for c in ["А", "Б", "В", "Г", "Д", "Е", "Ж"] if c in codes]
+    if not ordered_codes:
+        ordered_codes = ["А", "Б"]
+
+    formulations = [CHECKBOX_FORMULATIONS[c] for c in ordered_codes if c in CHECKBOX_FORMULATIONS]
+
+    if "В" in codes:
+        decision = "rejected"
+        summary = (
+            f"Материалы «{app.title}» НЕ МОГУТ БЫТЬ ОПУБЛИКОВАНЫ открыто в связи с наличием "
+            "сведений ограниченного доступа (государственной, служебной или коммерческой тайны)."
+        )
+    elif "Д" in codes:
+        decision = "extra_review"
+        summary = (
+            f"По материалам «{app.title}» требуется проведение дополнительной экспертизы "
+            "во внешней организации или во ФСТЭК России."
+        )
+    elif "Ж" in codes:
+        decision = "returned"
+        summary = (
+            f"Материалы «{app.title}» направляются на доработку автору ввиду недостаточности сведений."
+        )
+    else:
+        decision = "approved"
+        extra_notes = []
+        if "Г" in codes:
+            extra_notes.append("при условии получения лицензии ФСТЭК России / разрешения КЭК")
+        if "Е" in codes:
+            extra_notes.append("с рекомендацией оформления предварительной патентной заявки")
+        suffix = f" ({'; '.join(extra_notes)})" if extra_notes else ""
+        pub_date_str = app.publication_date.strftime("%d.%m.%Y")
+        summary = (
+            f"Материалы «{app.title}» могут быть опубликованы в «{app.publication_place or 'указанном издании'}» "
+            f"(планируемая дата публикации: {pub_date_str}){suffix}."
+        )
+
+    lines = [
+        "Выбранные формулировки КВЭК:",
+        *formulations,
+        "",
+        f"Итоговое решение: {summary}",
+    ]
+    if opinions:
+        lines.extend(["", "Мотивированные мнения экспертов:", *[f"- {op}" for op in opinions]])
+
+    return decision, "\n".join(lines)
+
+
+def _format_coauthors(app: Application, author_user: User) -> str:
+    try:
+        coauthors = json.loads(app.coauthors_json or "[]")
+    except json.JSONDecodeError:
+        coauthors = []
+    if coauthors:
+        return ", ".join(str(c) for c in coauthors)
+    return author_user.full_name
+
+
+def generate_author_reference_docx(
+    app: Application, author_user: User, signed_at: datetime
+) -> bytes:
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(11)
+
+    p_app = doc.add_paragraph()
+    p_app.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p_app.add_run(
+        "Приложение № 1\n"
+        "к положению о проведении экспертизы материалов,\n"
+        "предназначенных к открытому опубликованию\n"
+        "в АНОО ВО «Университет «Сириус»"
+    )
+
+    h = doc.add_paragraph()
+    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run_h = h.add_run("АВТОРСКАЯ СПРАВКА")
+    run_h.bold = True
+    run_h.font.size = Pt(14)
+
+    authors_line = _format_coauthors(app, author_user)
+    doc.add_paragraph(f"Я, {authors_line},")
+    doc.add_paragraph(
+        f"автор(ы) материала ({app.material_type}): «{app.title}» "
+        f"в количестве {app.pages_count} листов, подтверждаю, что в представленных материалах, "
+        f"предназначенных для опубликования в «{app.publication_place or 'указанном издании'}», "
+        "не содержится сведений, составляющих государственную тайну, служебную или "
+        "коммерческую тайну, препятствующих открытой публикации."
+    )
+    doc.add_paragraph(
+        "Сообщаю, что мне известно о персональной ответственности автора за разглашение "
+        "сведений, составляющих государственную тайну, подлежащих защите законами РФ о "
+        "защите объектов интеллектуальной собственности."
+    )
+    doc.add_paragraph(
+        "В предлагаемом к опубликованию тексте нет данных по незащищенным объектам "
+        "интеллектуальной собственности других авторов."
+    )
+    doc.add_paragraph(
+        "Согласен на использование результатов своей работы безвозмездно в АНОО ВО "
+        "«Университет «Сириус» для учебного процесса."
+    )
+
+    doc.add_paragraph(
+        f"Автор: {author_user.full_name} — электронная подпись зафиксирована "
+        f"{signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
+    )
+    if app.is_student_work:
+        sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель (требуется подпись)"
+        doc.add_paragraph(f"Научный руководитель (для обучающихся): {sup}")
+
+    doc.add_paragraph(f"Дата: «{signed_at.strftime('%d')}» {signed_at.strftime('%m.%Y')} г.")
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def generate_author_reference_pdf(
+    app: Application, author_user: User, signed_at: datetime
+) -> bytes:
+    font_reg, font_bold = _ensure_cyrillic_fonts()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
+    styles = getSampleStyleSheet()
+    normal = ParagraphStyle("RusNormal", parent=styles["Normal"], fontName=font_reg, fontSize=10.5, leading=15)
+    right = ParagraphStyle("RusRight", parent=normal, alignment=2, fontSize=9.5, leading=13)
+    center_bold = ParagraphStyle("RusTitle", parent=normal, alignment=1, fontName=font_bold, fontSize=13, spaceAfter=12)
+
+    authors_line = _format_coauthors(app, author_user)
+    story = [
+        Paragraph(
+            "Приложение № 1<br/>к положению о проведении экспертизы материалов,<br/>"
+            "предназначенных к открытому опубликованию<br/>в АНОО ВО «Университет «Сириус»",
+            right,
+        ),
+        Spacer(1, 12),
+        Paragraph("АВТОРСКАЯ СПРАВКА", center_bold),
+        Paragraph(f"Я, {authors_line},", normal),
+        Spacer(1, 6),
+        Paragraph(
+            f"автор(ы) материала ({app.material_type}): «{app.title}» в количестве {app.pages_count} листов, "
+            f"подтверждаю, что в представленных материалах, предназначенных для опубликования в "
+            f"«{app.publication_place or 'указанном издании'}», не содержится сведений, составляющих "
+            "государственную тайну, служебную или коммерческую тайну, препятствующих открытой публикации.",
+            normal,
+        ),
+        Spacer(1, 6),
+        Paragraph(
+            "Сообщаю, что мне известно о персональной ответственности автора за разглашение сведений, "
+            "составляющих государственную тайну, подлежащих защите законами РФ о защите объектов "
+            "интеллектуальной собственности.",
+            normal,
+        ),
+        Spacer(1, 6),
+        Paragraph(
+            "В предлагаемом к опубликованию тексте нет данных по незащищенным объектам "
+            "интеллектуальной собственности других авторов.",
+            normal,
+        ),
+        Spacer(1, 6),
+        Paragraph(
+            "Согласен на использование результатов своей работы безвозмездно в АНОО ВО «Университет «Сириус» для учебного процесса.",
+            normal,
+        ),
+        Spacer(1, 12),
+        Paragraph(
+            f"Автор: {author_user.full_name} (подписано в системе {signed_at.strftime('%d.%m.%Y %H:%M UTC')})",
+            normal,
+        ),
+    ]
+    if app.is_student_work:
+        sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель"
+        story.append(Spacer(1, 6))
+        story.append(Paragraph(f"Научный руководитель: {sup}", normal))
+
+    story.append(Spacer(1, 10))
+    story.append(Paragraph(f"Дата: {signed_at.strftime('%d.%m.%Y')}", normal))
+
+    doc.build(story)
+    return buf.getvalue()
+
+
+def generate_conclusion_docx(
+    app: Application,
+    author_user: User,
+    commission_users: list[User],
+    reviews: list[ExpertReview],
+) -> bytes:
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.name = "Times New Roman"
+    style.font.size = Pt(11)
+
+    p_app = doc.add_paragraph()
+    p_app.alignment = WD_ALIGN_PARAGRAPH.RIGHT
+    p_app.add_run(
+        "УТВЕРЖДАЮ\n"
+        f"Председатель КВЭК АНОО ВО «Университет «Сириус»\n"
+        f"{app.chair_signed_by or 'Денисенко Н.Д.'}\n"
+        f"{app.chair_signed_at.strftime('%d.%m.%Y %H:%M UTC') if app.chair_signed_at else 'На утверждении'}"
+    )
+
+    h = doc.add_paragraph()
+    h.alignment = WD_ALIGN_PARAGRAPH.CENTER
+    run_h = h.add_run("ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № " + (app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"))
+    run_h.bold = True
+    run_h.font.size = Pt(13)
+
+    reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
+    doc.add_paragraph(
+        f"Комиссия по экспортному контролю (КВЭК), действующая на основании приказа от 01.10.2026 № 1557-ОД-У, "
+        f"рассмотрела от {reg_date} материал ({app.material_type}): «{app.title}»."
+    )
+    doc.add_paragraph(f"Автор(ы): {_format_coauthors(app, author_user)}")
+    doc.add_paragraph(f"Направление: {app.direction} (Маршрут {app.route})")
+    doc.add_paragraph(f"Место публикации: {app.publication_place or 'Не указано'}")
+
+    doc.add_paragraph(app.conclusion_text or "")
+
+    doc.add_paragraph("Подписи членов КВЭК:")
+    review_by_expert = {r.expert_id: r for r in reviews}
+    for member in commission_users:
+        rev = review_by_expert.get(member.id)
+        stamp = (
+            f"подписано {rev.signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
+            if rev
+            else "ожидает подписи"
+        )
+        doc.add_paragraph(f"- {member.full_name} ({member.position or 'Член КВЭК'}): {stamp}")
+
+    doc.add_paragraph(
+        "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору)."
+    )
+
+    buf = io.BytesIO()
+    doc.save(buf)
+    return buf.getvalue()
+
+
+def generate_conclusion_pdf(
+    app: Application,
+    author_user: User,
+    commission_users: list[User],
+    reviews: list[ExpertReview],
+) -> bytes:
+    font_reg, font_bold = _ensure_cyrillic_fonts()
+    buf = io.BytesIO()
+    doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
+    styles = getSampleStyleSheet()
+    normal = ParagraphStyle("RusNormal", parent=styles["Normal"], fontName=font_reg, fontSize=10, leading=14)
+    right = ParagraphStyle("RusRight", parent=normal, alignment=2, fontSize=9.5, leading=13)
+    center_bold = ParagraphStyle("RusTitle", parent=normal, alignment=1, fontName=font_bold, fontSize=12.5, spaceAfter=10)
+
+    reg_num = app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"
+    reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
+    chair_line = (
+        app.chair_signed_at.strftime("%d.%m.%Y %H:%M UTC")
+        if app.chair_signed_at
+        else "На утверждении"
+    )
+
+    story = [
+        Paragraph(
+            f"УТВЕРЖДАЮ<br/>Председатель КВЭК АНОО ВО «Университет «Сириус»<br/>"
+            f"{app.chair_signed_by or 'Денисенко Н.Д.'}<br/>{chair_line}",
+            right,
+        ),
+        Spacer(1, 10),
+        Paragraph(f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {reg_num}", center_bold),
+        Paragraph(
+            f"Комиссия по экспортному контролю (КВЭК), действующая на основании приказа от 01.10.2026 № 1557-ОД-У, "
+            f"рассмотрела от {reg_date} материал ({app.material_type}): «{app.title}».",
+            normal,
+        ),
+        Spacer(1, 4),
+        Paragraph(f"Автор(ы): {_format_coauthors(app, author_user)}", normal),
+        Paragraph(f"Направление: {app.direction} (Маршрут {app.route})", normal),
+        Paragraph(f"Место публикации: {app.publication_place or 'Не указано'}", normal),
+        Spacer(1, 8),
+    ]
+
+    for line in (app.conclusion_text or "").splitlines():
+        if line.strip():
+            story.append(Paragraph(line, normal))
+        else:
+            story.append(Spacer(1, 4))
+
+    story.append(Spacer(1, 8))
+    story.append(Paragraph("Подписи членов КВЭК:", normal))
+    review_by_expert = {r.expert_id: r for r in reviews}
+    for member in commission_users:
+        rev = review_by_expert.get(member.id)
+        stamp = (
+            f"подписано {rev.signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
+            if rev
+            else "ожидает подписи"
+        )
+        story.append(Paragraph(f"- {member.full_name} ({member.position or 'Член КВЭК'}): {stamp}", normal))
+
+    story.append(Spacer(1, 8))
+    story.append(
+        Paragraph(
+            "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору).",
+            normal,
+        )
+    )
+
+    doc.build(story)
+    return buf.getvalue()

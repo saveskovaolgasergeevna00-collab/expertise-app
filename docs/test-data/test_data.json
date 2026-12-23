@@ -1,0 +1,73 @@
+{
+  "meta": {
+    "task": "М12. Создать тестовые данные",
+    "project": "Экспертиза-Сириус",
+    "note": "Все данные вымышленные (соответствует ТЗ п. 3). Реальные материалы ограниченного доступа загружать запрещено."
+  },
+  "users": [
+    { "role": "author", "login": "author1@sirius.ru", "full_name": "Соколов Иван Петрович", "note": "Основной тестовый автор (обучающийся)" },
+    { "role": "author", "login": "author2@sirius.ru", "full_name": "Морозова Анна Сергеевна", "note": "Второй автор для проверки изоляции (М11, М17)" },
+    { "role": "secretary", "login": "secretary@sirius.ru", "full_name": "Евсеева Елена Викторовна", "note": "Секретарь КВЭК" },
+    { "role": "expert", "login": "expert_rob@sirius.ru", "full_name": "Ненашев А.С.", "route": "A", "status": "available" },
+    { "role": "expert", "login": "expert_vac@sirius.ru", "full_name": "Сазонов А.Э.", "route": "A,B", "status": "vacation", "deputy": "Карабельский А.В." },
+    { "role": "chair", "login": "chair@sirius.ru", "full_name": "Денисенко Н.Д.", "route": "A,B", "status": "available" },
+    { "role": "admin", "login": "admin@sirius.ru", "full_name": "Администратор Системы", "note": "Нет доступа к текстам материалов" }
+  ],
+  "applications": {
+    "valid_route_a_ru": {
+      "title": "Тестовый алгоритм планирования траекторий роя учебных роботов",
+      "material_type": "статья",
+      "coauthors": ["Соколов И.П.", "Морозова А.С."],
+      "publication_place": "Журнал «Вестник учебной робототехники»",
+      "publication_date": "2027-02-15",
+      "language": "ru",
+      "direction": "Математическая робототехника",
+      "pages_count": 2,
+      "files": ["test_article_ru.docx", "signed_author_ref_student.pdf"]
+    },
+    "valid_route_b_en": {
+      "title": "Test Model of Plant Growth in Educational Greenhouse",
+      "title_ru": "Тестовая модель роста растений в учебной теплице",
+      "material_type": "статья",
+      "coauthors": ["Соколов И.П.", "Морозова А.С."],
+      "publication_place": "Journal of Educational Plant Science",
+      "publication_date": "2027-03-01",
+      "language": "en",
+      "direction": "Биотехнологии",
+      "pages_count": 2,
+      "files": ["test_article_en.docx", "test_abstract_ru.docx"]
+    },
+    "negative_empty_title_m08": {
+      "title": "",
+      "material_type": "статья",
+      "coauthors": ["Соколов И.П."],
+      "publication_place": "Журнал «Тест»",
+      "publication_date": "2027-02-15",
+      "language": "ru",
+      "direction": "Прочие направления",
+      "pages_count": 2
+    },
+    "negative_short_date_m09_m19": {
+      "title": "Статья с нарушением правила 15 рабочих дней",
+      "material_type": "статья",
+      "coauthors": ["Соколов И.П."],
+      "publication_place": "Журнал «Тест»",
+      "publication_date": "2026-12-28",
+      "language": "ru",
+      "direction": "Прочие направления",
+      "pages_count": 2
+    },
+    "conflict_of_interest_m20": {
+      "title": "Тестовая статья с конфликтом интересов эксперта",
+      "material_type": "статья",
+      "coauthors": ["Соколов И.П.", "Ненашев А.С."],
+      "publication_place": "Журнал «Вестник учебной робототехники»",
+      "publication_date": "2027-02-20",
+      "language": "ru",
+      "direction": "Математическая робототехника",
+      "pages_count": 2,
+      "expected_excluded_expert": "Ненашев А.С.",
+      "expected_deputy_expert": "Рябикова Т.В."
+    }
+  }
+}
