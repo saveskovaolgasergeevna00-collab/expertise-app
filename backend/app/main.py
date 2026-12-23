@@ -270,8 +270,7 @@ def download_conclusion(app_id: int, db: Session = Depends(get_db)):
     meta = db.query(ApplicationMeta).filter(ApplicationMeta.application_id == app_id).first()
     if not meta or not meta.conclusion_text:
         raise HTTPException(status_code=404, detail="Заключение еще не готово")
-    return PlainTextResponse(content=meta.conclusion_text + f"
-Утверждено: {meta.approved_by or 'Ожидает подписи'}", headers={"Content-Disposition": f"attachment; filename=conclusion_{app_id}.txt"})
+    return PlainTextResponse(content=meta.conclusion_text + " — Утверждено: " + str(meta.approved_by or "Ожидает подписи"), headers={"Content-Disposition": f"attachment; filename=conclusion_{app_id}.txt"})
 
 
 @app.get("/admin/audit")
