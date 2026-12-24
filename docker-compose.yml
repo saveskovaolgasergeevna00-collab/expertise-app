@@ -28,10 +28,6 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ekspertiza}:${POSTGRES_PASSWORD:-change_me_local_dev}@db:5432/${POSTGRES_DB:-ekspertiza}
       SECRET_KEY: ${SECRET_KEY:-local_dev_secret_key_change_in_prod}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
-      AI_PROVIDER: ${AI_PROVIDER:-local}
-      AI_API_BASE_URL: ${AI_API_BASE_URL:-}
-      AI_API_KEY: ${AI_API_KEY:-}
-      AI_MODEL: ${AI_MODEL:-}
       UPLOAD_DIR: /app/uploads
       SEED_DATA_DIR: /app/seed_data
       COOKIE_SECURE: "false"

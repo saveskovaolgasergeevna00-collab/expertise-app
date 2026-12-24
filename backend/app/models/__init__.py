@@ -1,5 +1,4 @@
 from app.models.models import (
-    AIHighlight,
     Application,
     ApplicationFile,
     AuditLog,
@@ -11,7 +10,6 @@ from app.models.models import (
 )
 
 __all__ = [
-    "AIHighlight",
     "Application",
     "ApplicationFile",
     "AuditLog",

@@ -13,14 +13,12 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.database import get_db
 from app.core.security import get_current_user, log_audit, require_roles, verify_csrf
 from app.models.models import (
-    AIHighlight,
     Application,
     ApplicationFile,
     CommissionAssignment,
     ExpertReview,
     User,
 )
-from app.services.ai_adapter import get_ai_analyzer
 from app.services.docs_gen import (
     CHECKBOX_FORMULATIONS,
     assemble_conclusion_text,
@@ -88,11 +86,17 @@ class ReturnRequest(BaseModel):
 
 class AutoRouteRequest(BaseModel):
     apply: bool = False
+    direction: str | None = None
     review_deadline: date | None = None
+
+
+class DirectionUpdateRequest(BaseModel):
+    direction: str
 
 
 class CommissionSetRequest(BaseModel):
     expert_ids: list[int]
+    direction: str | None = None
     review_deadline: date | None = None
     start_review: bool = True
 
@@ -154,6 +158,8 @@ def _serialize_application_summary(app: Application, author: User | None = None)
         "is_deadline_critical": is_critical,
         "submitted_at": app.submitted_at.isoformat() if app.submitted_at else None,
         "review_deadline": app.review_deadline.isoformat() if app.review_deadline else None,
+        "return_reason": app.return_reason,
+        "secretary_comment": app.secretary_comment,
         "conclusion_reg_number": app.conclusion_reg_number,
         "created_at": app.created_at.isoformat(),
     }
@@ -188,12 +194,6 @@ def _serialize_application_detail(db: Session, app: Application) -> dict:
         .options(joinedload(ExpertReview.expert))
         .where(ExpertReview.application_id == app.id)
         .order_by(ExpertReview.id.asc())
-    ).all()
-
-    highlights = db.scalars(
-        select(AIHighlight)
-        .where(AIHighlight.application_id == app.id)
-        .order_by(AIHighlight.id.asc())
     ).all()
 
     base.update({
@@ -248,18 +248,6 @@ def _serialize_application_detail(db: Session, app: Application) -> dict:
                 "signed_at": r.signed_at.isoformat(),
             }
             for r in reviews
-        ],
-        "ai_highlights": [
-            {
-                "id": h.id,
-                "file_id": h.file_id,
-                "category": h.category,
-                "severity": h.severity,
-                "fragment": h.fragment,
-                "reason": h.reason,
-                "provider": h.provider,
-            }
-            for h in highlights
         ],
     })
     return base
@@ -598,11 +586,11 @@ def generate_author_ref(
 
     pdf_bytes = generate_author_reference_pdf(app, current_user, signed_at)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("author_ref.pdf", pdf_bytes)
-    pdf_ver = _next_file_version(db, app.id, "author_ref_generated")
+    pdf_ver = _next_file_version(db, app.id, "author_ref_pdf")
     db.add(
         ApplicationFile(
             application_id=app.id,
-            file_kind="author_ref_generated",
+            file_kind="author_ref_pdf",
             original_filename=f"Авторская_справка_v{pdf_ver}.pdf",
             stored_filename=pdf_stored,
             mime_type="application/pdf",
@@ -618,11 +606,11 @@ def generate_author_ref(
 
     docx_bytes = generate_author_reference_docx(app, current_user, signed_at)
     docx_stored, docx_sha, docx_len = save_file_bytes("author_ref.docx", docx_bytes)
-    docx_ver = _next_file_version(db, app.id, "author_ref_generated")
+    docx_ver = _next_file_version(db, app.id, "author_ref_docx")
     db.add(
         ApplicationFile(
             application_id=app.id,
-            file_kind="author_ref_generated",
+            file_kind="author_ref_docx",
             original_filename=f"Авторская_справка_v{docx_ver}.docx",
             stored_filename=docx_stored,
             mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -857,6 +845,38 @@ def return_application(
     return _serialize_application_detail(db, app)
 
 
+@router.patch("/{app_id}/direction", dependencies=[Depends(verify_csrf)])
+def update_application_direction(
+    app_id: int,
+    payload: DirectionUpdateRequest,
+    request: Request,
+    current_user: User = Depends(require_roles("secretary")),
+    db: Session = Depends(get_db),
+):
+    app = db.get(Application, app_id)
+    if not app:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    clean_dir = payload.direction.strip()
+    if not clean_dir:
+        raise HTTPException(status_code=400, detail="Укажите направление.")
+    old_dir = app.direction
+    app.direction = clean_dir
+    app.route = determine_route(clean_dir)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        current_user,
+        "UPDATE_DIRECTION",
+        "application",
+        app.id,
+        {"old_direction": old_dir, "new_direction": clean_dir, "route": app.route},
+        ip,
+    )
+    db.commit()
+    return _serialize_application_detail(db, app)
+
+
 @router.post("/{app_id}/auto-route", dependencies=[Depends(verify_csrf)])
 def auto_route_application(
     app_id: int,
@@ -869,6 +889,10 @@ def auto_route_application(
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
+    if payload.direction and payload.direction.strip():
+        app.direction = payload.direction.strip()
+        app.route = determine_route(app.direction)
+
     selection = auto_select_commission(db, app)
     if payload.apply:
         if len(selection["members"]) < 3:
@@ -876,6 +900,10 @@ def auto_route_application(
                 status_code=400,
                 detail="Не удалось подобрать минимальный состав комиссии (3 эксперта без конфликта интересов).",
             )
+        if not app.reg_number:
+            app.reg_number = f"ЭК-{date.today().year}-{app.id:04d}"
+        if not app.accepted_at:
+            app.accepted_at = datetime.now(timezone.utc)
         app.route = selection["route"]
         app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(date.today(), 7)
         app.status = "in_review"
@@ -958,6 +986,9 @@ def set_commission(
             )
         )
 
+    if payload.direction and payload.direction.strip():
+        app.direction = payload.direction.strip()
+        app.route = determine_route(app.direction)
     if payload.review_deadline:
         app.review_deadline = payload.review_deadline
     if payload.start_review and app.status in ("accepted", "pending"):
@@ -971,57 +1002,6 @@ def set_commission(
         "application",
         app.id,
         {"expert_ids": unique_ids},
-        ip,
-    )
-    db.commit()
-    return _serialize_application_detail(db, app)
-
-
-@router.post("/{app_id}/ai-analyze", dependencies=[Depends(verify_csrf)])
-def run_ai_analysis(
-    app_id: int,
-    request: Request,
-    current_user: User = Depends(require_roles("expert", "chair", "secretary")),
-    db: Session = Depends(get_db),
-):
-    app = db.get(Application, app_id)
-    if not app or not _can_view_application(db, current_user, app):
-        raise HTTPException(status_code=403, detail="Нет доступа к заявке.")
-
-    files = db.scalars(
-        select(ApplicationFile).where(
-            ApplicationFile.application_id == app.id,
-            ApplicationFile.file_kind.in_(["material", "abstract_ru"]),
-        )
-    ).all()
-
-    combined_text = "\n\n".join(f.extracted_text or "" for f in files)
-    analyzer = get_ai_analyzer()
-    findings = analyzer.analyze(combined_text)
-
-    db.query(AIHighlight).filter(AIHighlight.application_id == app.id).delete()
-    primary_file_id = files[0].id if files else None
-    for item in findings:
-        db.add(
-            AIHighlight(
-                application_id=app.id,
-                file_id=primary_file_id,
-                category=item["category"],
-                severity=item["severity"],
-                fragment=item["fragment"],
-                reason=item["reason"],
-                provider=item["provider"],
-            )
-        )
-
-    ip = request.client.host if request.client else ""
-    log_audit(
-        db,
-        current_user,
-        "RUN_AI_HIGHLIGHT",
-        "application",
-        app.id,
-        {"provider": analyzer.provider_name, "findings_count": len(findings)},
         ip,
     )
     db.commit()
@@ -1145,6 +1125,7 @@ def generate_conclusion(
             version=pdf_ver,
             sha256=pdf_sha,
             uploaded_by=current_user.id,
+            extracted_text=extract_text_from_bytes("conclusion.pdf", pdf_bytes),
         )
     )
 
@@ -1162,6 +1143,7 @@ def generate_conclusion(
             version=docx_ver,
             sha256=docx_sha,
             uploaded_by=current_user.id,
+            extracted_text=extract_text_from_bytes("conclusion.docx", docx_bytes),
         )
     )
 
@@ -1225,6 +1207,7 @@ def approve_conclusion(
             uploaded_by=current_user.id,
             signed_by=current_user.full_name,
             signed_at=now,
+            extracted_text=extract_text_from_bytes("conclusion_signed.pdf", pdf_bytes),
         )
     )
 
@@ -1244,6 +1227,7 @@ def approve_conclusion(
             uploaded_by=current_user.id,
             signed_by=current_user.full_name,
             signed_at=now,
+            extracted_text=extract_text_from_bytes("conclusion_signed.docx", docx_bytes),
         )
     )
 

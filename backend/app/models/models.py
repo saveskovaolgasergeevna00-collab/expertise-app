@@ -24,6 +24,7 @@ class User(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
     login: Mapped[str] = mapped_column(String(255), unique=True, nullable=False, index=True)
+    password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(32), nullable=False, index=True)
     position: Mapped[str] = mapped_column(String(255), default="", nullable=False)
@@ -129,9 +130,6 @@ class Application(Base):
     reviews: Mapped[list["ExpertReview"]] = relationship(
         "ExpertReview", back_populates="application", cascade="all, delete-orphan"
     )
-    ai_highlights: Mapped[list["AIHighlight"]] = relationship(
-        "AIHighlight", back_populates="application", cascade="all, delete-orphan"
-    )
 
 
 class ApplicationFile(Base):
@@ -199,26 +197,6 @@ class ExpertReview(Base):
 
     application: Mapped["Application"] = relationship("Application", back_populates="reviews")
     expert: Mapped["User"] = relationship("User", foreign_keys=[expert_id])
-
-
-class AIHighlight(Base):
-    __tablename__ = "ai_highlights"
-
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
-    application_id: Mapped[int] = mapped_column(
-        Integer, ForeignKey("applications.id", ondelete="CASCADE"), nullable=False, index=True
-    )
-    file_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("application_files.id", ondelete="CASCADE"), nullable=True
-    )
-    category: Mapped[str] = mapped_column(String(64), nullable=False)
-    severity: Mapped[str] = mapped_column(String(32), nullable=False)
-    fragment: Mapped[str] = mapped_column(Text, nullable=False)
-    reason: Mapped[str] = mapped_column(Text, nullable=False)
-    provider: Mapped[str] = mapped_column(String(64), default="local", nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, nullable=False)
-
-    application: Mapped["Application"] = relationship("Application", back_populates="ai_highlights")
 
 
 class AuditLog(Base):

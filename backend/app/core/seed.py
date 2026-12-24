@@ -1,12 +1,13 @@
+import io
 import json
 from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
 
+from docx import Document
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import log_audit
+from app.core.security import hash_password, log_audit
 from app.models.models import (
     Application,
     ApplicationFile,
@@ -146,9 +147,10 @@ def seed_database(db: Session) -> None:
         },
     ]
 
+    demo_hash = hash_password("Sirius2026!")
     users_by_login: dict[str, User] = {}
     for spec in users_spec:
-        u = User(**spec)
+        u = User(password_hash=demo_hash, **spec)
         db.add(u)
         db.flush()
         users_by_login[u.login] = u
@@ -213,6 +215,31 @@ def seed_database(db: Session) -> None:
 
     for code, text in CHECKBOX_FORMULATIONS.items():
         db.add(DirectoryItem(category="checkbox_formula", code=code, name=text))
+
+    db.add(
+        DirectoryItem(
+            category="commission_config",
+            code="MIN_MEMBERS",
+            name="Минимальный состав комиссии КВЭК",
+            meta_json=json.dumps({"value": 3, "require_chair": True}, ensure_ascii=False),
+        )
+    )
+    db.add(
+        DirectoryItem(
+            category="doc_template",
+            code="TPL_AUTHOR_REF",
+            name="Авторская справка (Приложение № 1 к Положению)",
+            meta_json=json.dumps({"formats": ["pdf", "docx"]}, ensure_ascii=False),
+        )
+    )
+    db.add(
+        DirectoryItem(
+            category="doc_template",
+            code="TPL_CONCLUSION",
+            name="Экспертное заключение КВЭК (Приложение № 2 к Положению)",
+            meta_json=json.dumps({"formats": ["pdf", "docx"], "retention_years": 3}, ensure_ascii=False),
+        )
+    )
 
     db.flush()
 
@@ -336,6 +363,23 @@ def seed_database(db: Session) -> None:
     )
     db.add(app3)
     db.flush()
+    _attach_seed_file(
+        db,
+        app3,
+        "test_article_ru.docx",
+        "material",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        author1.id,
+    )
+    _attach_seed_file(
+        db,
+        app3,
+        "signed_author_ref_student.pdf",
+        "author_ref_signed",
+        "application/pdf",
+        author1.id,
+        signed_by=author1.full_name,
+    )
 
     # 4. Архивная заявка второго автора (для демонстрации архива, реестра и изоляции авторов)
     app4 = Application(
@@ -363,6 +407,28 @@ def seed_database(db: Session) -> None:
     )
     db.add(app4)
     db.flush()
+
+    doc4 = Document()
+    doc4.add_paragraph("Анализ открытых датасетов метеорологических наблюдений ФТ «Сириус»")
+    doc4.add_paragraph("Учебный материал основан на открытых метеорологических данных и не содержит сведений ограниченного доступа.")
+    buf4 = io.BytesIO()
+    doc4.save(buf4)
+    mat4_bytes = buf4.getvalue()
+    mat4_stored, mat4_sha, mat4_len = save_file_bytes("meteo_sirius_open.docx", mat4_bytes)
+    db.add(
+        ApplicationFile(
+            application_id=app4.id,
+            file_kind="material",
+            original_filename="meteo_sirius_open.docx",
+            stored_filename=mat4_stored,
+            mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            size_bytes=mat4_len,
+            version=1,
+            sha256=mat4_sha,
+            uploaded_by=author2.id,
+            extracted_text=extract_text_from_bytes("meteo_sirius_open.docx", mat4_bytes),
+        )
+    )
 
     comm4_users = [
         users_by_login["chair@sirius.ru"],
@@ -410,6 +476,7 @@ def seed_database(db: Session) -> None:
             uploaded_by=users_by_login["secretary@sirius.ru"].id,
             signed_by="Денисенко Н.Д.",
             signed_at=app4.chair_signed_at,
+            extracted_text=extract_text_from_bytes("conclusion_3.pdf", pdf_bytes),
         )
     )
     docx_bytes = generate_conclusion_docx(app4, author2, comm4_users, revs4)
@@ -427,6 +494,7 @@ def seed_database(db: Session) -> None:
             uploaded_by=users_by_login["secretary@sirius.ru"].id,
             signed_by="Денисенко Н.Д.",
             signed_at=app4.chair_signed_at,
+            extracted_text=extract_text_from_bytes("conclusion_3.docx", docx_bytes),
         )
     )
 

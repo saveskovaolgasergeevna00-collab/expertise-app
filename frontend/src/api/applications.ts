@@ -13,10 +13,52 @@ export async function fetchDemoAccounts(): Promise<DemoAccount[]> {
   return apiFetch<DemoAccount[]>('/auth/demo-accounts');
 }
 
-export async function loginSSO(login: string): Promise<{ user: UserInfo }> {
-  return apiFetch<{ user: UserInfo }>('/auth/sso/login', {
+export async function loginWithPassword(
+  login: string,
+  password: string
+): Promise<{ user: UserInfo }> {
+  return apiFetch<{ user: UserInfo }>('/auth/login', {
     method: 'POST',
-    body: JSON.stringify({ login }),
+    body: JSON.stringify({ login, password }),
+  });
+}
+
+export async function registerAuthor(payload: {
+  login: string;
+  password: string;
+  full_name: string;
+  department: string;
+  position: string;
+  is_student: boolean;
+  supervisor_name?: string;
+}): Promise<{ user: UserInfo }> {
+  return apiFetch<{ user: UserInfo }>('/auth/register', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateMyProfile(payload: {
+  full_name: string;
+  department: string;
+  position: string;
+  is_student: boolean;
+  supervisor_name?: string;
+  expert_status?: string;
+}): Promise<UserInfo> {
+  return apiFetch<UserInfo>('/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function changeMyPassword(
+  current_password: string,
+  new_password: string
+): Promise<void> {
+  await apiFetch('/auth/change-password', {
+    method: 'POST',
+    body: JSON.stringify({ current_password, new_password }),
   });
 }
 
@@ -24,7 +66,7 @@ export async function fetchCurrentUser(): Promise<UserInfo> {
   return apiFetch<UserInfo>('/auth/me');
 }
 
-export async function logoutSSO(): Promise<void> {
+export async function logoutSession(): Promise<void> {
   await apiFetch('/auth/logout', { method: 'POST' });
 }
 
@@ -131,7 +173,8 @@ export async function returnApplication(
 export async function autoRouteApplication(
   appId: number,
   apply: boolean,
-  reviewDeadline?: string
+  reviewDeadline?: string,
+  direction?: string
 ): Promise<{
   suggestion: {
     route: string;
@@ -150,29 +193,46 @@ export async function autoRouteApplication(
     method: 'POST',
     body: JSON.stringify({
       apply,
+      direction: direction || null,
       review_deadline: reviewDeadline || null,
     }),
+  });
+}
+
+export async function updateApplicationDirection(
+  appId: number,
+  direction: string
+): Promise<ApplicationDetail> {
+  return apiFetch<ApplicationDetail>(`/applications/${appId}/direction`, {
+    method: 'PATCH',
+    body: JSON.stringify({ direction }),
+  });
+}
+
+export async function updateApplication(
+  appId: number,
+  payload: Partial<CreateApplicationInput>
+): Promise<ApplicationDetail> {
+  return apiFetch<ApplicationDetail>(`/applications/${appId}`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
   });
 }
 
 export async function setCommission(
   appId: number,
   expertIds: number[],
-  reviewDeadline?: string
+  reviewDeadline?: string,
+  direction?: string
 ): Promise<ApplicationDetail> {
   return apiFetch<ApplicationDetail>(`/applications/${appId}/commission`, {
     method: 'PUT',
     body: JSON.stringify({
       expert_ids: expertIds,
+      direction: direction || null,
       review_deadline: reviewDeadline || null,
       start_review: true,
     }),
-  });
-}
-
-export async function runAiAnalyze(appId: number): Promise<ApplicationDetail> {
-  return apiFetch<ApplicationDetail>(`/applications/${appId}/ai-analyze`, {
-    method: 'POST',
   });
 }
 
@@ -242,23 +302,27 @@ export async function fetchExperts(): Promise<ExpertRegistryItem[]> {
 export async function updateExpertStatus(
   userId: number,
   status: string,
-  deputyUserId?: number | null
+  deputyUserId?: number | null,
+  routes?: string
 ): Promise<void> {
   await apiFetch(`/admin/experts/${userId}`, {
     method: 'PATCH',
     body: JSON.stringify({
       status,
       deputy_user_id: deputyUserId,
+      routes,
     }),
   });
 }
 
-export async function fetchAdminUsers(): Promise<UserInfo[]> {
-  return apiFetch<UserInfo[]>('/admin/users');
+export async function fetchAdminUsers(search?: string): Promise<UserInfo[]> {
+  const q = search ? `?search=${encodeURIComponent(search)}` : '';
+  return apiFetch<UserInfo[]>(`/admin/users${q}`);
 }
 
 export async function createAdminUser(payload: {
   login: string;
+  password: string;
   full_name: string;
   role: string;
   position: string;
@@ -272,7 +336,7 @@ export async function createAdminUser(payload: {
 
 export async function updateAdminUser(
   userId: number,
-  payload: { role?: string; is_active?: boolean }
+  payload: { role?: string; is_active?: boolean; new_password?: string }
 ): Promise<void> {
   await apiFetch(`/admin/users/${userId}`, {
     method: 'PATCH',
@@ -304,10 +368,12 @@ export async function toggleDirectoryEntry(
 export async function fetchAuditLog(params?: {
   role?: string;
   action?: string;
+  user_login?: string;
 }): Promise<{ chain_valid: boolean; items: AuditLogEntry[] }> {
   const sp = new URLSearchParams();
   if (params?.role) sp.set('role', params.role);
   if (params?.action) sp.set('action', params.action);
+  if (params?.user_login) sp.set('user_login', params.user_login);
   const q = sp.toString() ? `?${sp.toString()}` : '';
   return apiFetch(`/admin/audit${q}`);
 }

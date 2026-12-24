@@ -21,17 +21,31 @@ import {
   UserRole,
 } from '../types/domain';
 
-export function AdminDashboard() {
+const DIR_CATEGORY_LABELS: Record<string, string> = {
+  direction: 'Направление',
+  material_type: 'Вид материала',
+  return_reason: 'Причина возврата',
+  checkbox_formula: 'Формулировки А–Ж',
+  commission_config: 'Состав комиссии',
+  doc_template: 'Шаблон документа',
+};
+
+export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [tab, setTab] = useState<'users' | 'experts' | 'directories' | 'audit'>('users');
   const [users, setUsers] = useState<UserInfo[]>([]);
+  const [userSearch, setUserSearch] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
   const [directories, setDirectories] = useState<DirectoryItemInfo[]>([]);
   const [auditItems, setAuditItems] = useState<AuditLogEntry[]>([]);
   const [chainValid, setChainValid] = useState(true);
   const [auditRoleFilter, setAuditRoleFilter] = useState('');
+  const [auditActionFilter, setAuditActionFilter] = useState('');
+  const [auditUserFilter, setAuditUserFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const [newLogin, setNewLogin] = useState('');
+  const [newPassword, setNewPassword] = useState('Sirius2026!');
   const [newFullName, setNewFullName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('author');
   const [newDept, setNewDept] = useState('');
@@ -44,20 +58,24 @@ export function AdminDashboard() {
     setError(null);
     try {
       if (tab === 'users') {
-        setUsers(await fetchAdminUsers());
+        setUsers(await fetchAdminUsers(userSearch || undefined));
       } else if (tab === 'experts') {
         setExperts(await fetchExperts());
       } else if (tab === 'directories') {
         setDirectories(await fetchDirectories());
       } else {
-        const res = await fetchAuditLog({ role: auditRoleFilter || undefined });
+        const res = await fetchAuditLog({
+          role: auditRoleFilter || undefined,
+          action: auditActionFilter || undefined,
+          user_login: auditUserFilter || undefined,
+        });
         setAuditItems(res.items);
         setChainValid(res.chain_valid);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки раздела');
     }
-  }, [tab, auditRoleFilter]);
+  }, [tab, userSearch, auditRoleFilter, auditActionFilter, auditUserFilter]);
 
   useEffect(() => {
     void loadTab();
@@ -66,9 +84,11 @@ export function AdminDashboard() {
   const handleCreateUser = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMsg(null);
     try {
       await createAdminUser({
         login: newLogin,
+        password: newPassword,
         full_name: newFullName,
         role: newRole,
         position: '',
@@ -77,6 +97,7 @@ export function AdminDashboard() {
       setNewLogin('');
       setNewFullName('');
       setNewDept('');
+      setInfoMsg('Пользователь создан.');
       void loadTab();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка создания пользователя');
@@ -86,10 +107,12 @@ export function AdminDashboard() {
   const handleCreateDir = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
+    setInfoMsg(null);
     try {
       await createDirectoryEntry({ category: dirCat, code: dirCode, name: dirName });
       setDirCode('');
       setDirName('');
+      setInfoMsg('Запись добавлена в справочник.');
       void loadTab();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка добавления записи');
@@ -98,8 +121,13 @@ export function AdminDashboard() {
 
   return (
     <div className="dashboard">
-      <div className="alert alert--ok">
-        Администратор управляет пользователями, ролями, реестром экспертов, справочниками и журналом аудита. Доступ к текстам материалов ограничен по ТЗ п. 2.5.
+      <div className="workspace-header">
+        <div>
+          <h1 className="workspace-header__title">Панель администратора</h1>
+          <p className="muted-sm" style={{ margin: '0.2rem 0 0' }}>
+            Управление пользователями, реестром экспертов, справочниками и журналом аудита (доступ к текстам материалов ограничен по ТЗ п. 2.5)
+          </p>
+        </div>
       </div>
 
       <section className="panel">
@@ -112,7 +140,7 @@ export function AdminDashboard() {
               Реестр экспертов
             </button>
             <button type="button" className={`tab${tab === 'directories' ? ' tab--active' : ''}`} onClick={() => setTab('directories')}>
-              Справочники
+              Справочники и шаблоны
             </button>
             <button type="button" className={`tab${tab === 'audit' ? ' tab--active' : ''}`} onClick={() => setTab('audit')}>
               Журнал аудита
@@ -121,11 +149,22 @@ export function AdminDashboard() {
         </div>
 
         {error && <div className="alert alert--error">{error}</div>}
+        {infoMsg && <div className="alert alert--ok">{infoMsg}</div>}
 
         {tab === 'users' && (
           <div>
+            <div className="filters-bar">
+              <input
+                className="input"
+                placeholder="Поиск пользователей по ФИО или логину…"
+                value={userSearch}
+                onChange={(e) => setUserSearch(e.target.value)}
+              />
+            </div>
+
             <form onSubmit={handleCreateUser} className="filters-bar">
-              <input className="input" placeholder="Логин @sirius.ru" value={newLogin} onChange={(e) => setNewLogin(e.target.value)} />
+              <input className="input" placeholder="Email / логин" value={newLogin} onChange={(e) => setNewLogin(e.target.value)} />
+              <input className="input" type="password" placeholder="Пароль (мин. 8 симв.)" value={newPassword} onChange={(e) => setNewPassword(e.target.value)} />
               <input className="input" placeholder="ФИО" value={newFullName} onChange={(e) => setNewFullName(e.target.value)} />
               <select className="input" value={newRole} onChange={(e) => setNewRole(e.target.value as UserRole)}>
                 {Object.entries(ROLE_LABELS).map(([k, v]) => (
@@ -137,36 +176,47 @@ export function AdminDashboard() {
             </form>
 
             <div className="table-list">
-              {users.map((u) => (
-                <div key={u.id} className="table-row">
-                  <div className="table-row__main">
-                    <div className="table-row__title">{u.full_name}</div>
-                    <div className="muted-sm">{u.login} · {u.department || '—'}</div>
+              {users.map((u) => {
+                const isSelf = u.id === currentUser.id;
+                return (
+                  <div key={u.id} className="table-row">
+                    <div className="table-row__main">
+                      <div className="table-row__title">
+                        {u.full_name} {isSelf && <span className="muted-sm">(вы)</span>}
+                      </div>
+                      <div className="muted-sm">{u.login} · {u.department || '—'}</div>
+                    </div>
+                    <div className="file-list__actions">
+                      <select
+                        className="input input--sm"
+                        value={u.role}
+                        disabled={isSelf}
+                        onChange={(e) =>
+                          void updateAdminUser(u.id, { role: e.target.value })
+                            .then(() => loadTab())
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Ошибка'))
+                        }
+                      >
+                        {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                          <option key={k} value={k}>{v}</option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--sm"
+                        disabled={isSelf}
+                        onClick={() =>
+                          void updateAdminUser(u.id, { is_active: !u.is_active })
+                            .then(() => loadTab())
+                            .catch((err) => setError(err instanceof Error ? err.message : 'Ошибка'))
+                        }
+                      >
+                        {u.is_active ? 'Заблокировать' : 'Разблокировать'}
+                      </button>
+                    </div>
                   </div>
-                  <div className="file-list__actions">
-                    <select
-                      className="input input--sm"
-                      value={u.role}
-                      onChange={(e) =>
-                        void updateAdminUser(u.id, { role: e.target.value }).then(() => loadTab())
-                      }
-                    >
-                      {Object.entries(ROLE_LABELS).map(([k, v]) => (
-                        <option key={k} value={k}>{v}</option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      className="btn btn--secondary btn--sm"
-                      onClick={() =>
-                        void updateAdminUser(u.id, { is_active: !u.is_active }).then(() => loadTab())
-                      }
-                    >
-                      {u.is_active ? 'Заблокировать' : 'Разблокировать'}
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           </div>
         )}
@@ -180,20 +230,60 @@ export function AdminDashboard() {
                     {exp.full_name} {exp.is_chair ? '(Председатель КВЭК)' : ''}
                   </div>
                   <div className="muted-sm">
+                    {exp.position || 'Эксперт'} · {exp.department || '—'}
+                  </div>
+                  <div className="muted-sm">
                     Маршруты: {exp.routes} · Нагрузка: {exp.active_load} заявок · Замещающий: {exp.deputy_name || '—'}
                   </div>
                 </div>
-                <select
-                  className="input input--sm"
-                  value={exp.status}
-                  onChange={(e) =>
-                    void updateExpertStatus(exp.user_id, e.target.value, exp.deputy_user_id).then(() => loadTab())
-                  }
-                >
-                  {Object.entries(EXPERT_STATUS_LABELS).map(([k, v]) => (
-                    <option key={k} value={k}>{v}</option>
-                  ))}
-                </select>
+                <div className="file-list__actions">
+                  <select
+                    className="input input--sm"
+                    value={exp.routes}
+                    title="Маршруты"
+                    onChange={(e) =>
+                      void updateExpertStatus(exp.user_id, exp.status, exp.deputy_user_id, e.target.value).then(() => loadTab())
+                    }
+                  >
+                    <option value="A">Маршрут А</option>
+                    <option value="B">Маршрут Б</option>
+                    <option value="A,B">А и Б</option>
+                  </select>
+                  <select
+                    className="input input--sm"
+                    value={exp.deputy_user_id ?? ''}
+                    title="Замещающий эксперт"
+                    onChange={(e) =>
+                      void updateExpertStatus(
+                        exp.user_id,
+                        exp.status,
+                        e.target.value ? Number(e.target.value) : 0,
+                        exp.routes
+                      ).then(() => loadTab())
+                    }
+                  >
+                    <option value="">Без замещающего</option>
+                    {experts
+                      .filter((other) => other.user_id !== exp.user_id)
+                      .map((other) => (
+                        <option key={other.user_id} value={other.user_id}>
+                          Зам: {other.full_name}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    className="input input--sm"
+                    value={exp.status}
+                    title="Статус доступности"
+                    onChange={(e) =>
+                      void updateExpertStatus(exp.user_id, e.target.value, exp.deputy_user_id, exp.routes).then(() => loadTab())
+                    }
+                  >
+                    {Object.entries(EXPERT_STATUS_LABELS).map(([k, v]) => (
+                      <option key={k} value={k}>{v}</option>
+                    ))}
+                  </select>
+                </div>
               </div>
             ))}
           </div>
@@ -203,12 +293,12 @@ export function AdminDashboard() {
           <div>
             <form onSubmit={handleCreateDir} className="filters-bar">
               <select className="input" value={dirCat} onChange={(e) => setDirCat(e.target.value)}>
-                <option value="direction">Направление</option>
-                <option value="material_type">Вид материала</option>
-                <option value="return_reason">Причина возврата</option>
+                {Object.entries(DIR_CATEGORY_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>{v}</option>
+                ))}
               </select>
               <input className="input" placeholder="Код" value={dirCode} onChange={(e) => setDirCode(e.target.value)} />
-              <input className="input" placeholder="Название" value={dirName} onChange={(e) => setDirName(e.target.value)} />
+              <input className="input" placeholder="Название / формулировка" value={dirName} onChange={(e) => setDirName(e.target.value)} />
               <button type="submit" className="btn btn--primary btn--sm">Добавить</button>
             </form>
 
@@ -217,7 +307,7 @@ export function AdminDashboard() {
                 <div key={d.id} className="table-row">
                   <div className="table-row__main">
                     <div className="table-row__title">{d.name}</div>
-                    <div className="muted-sm">{d.category} · {d.code}</div>
+                    <div className="muted-sm">{DIR_CATEGORY_LABELS[d.category] || d.category} · {d.code}</div>
                   </div>
                   <button
                     type="button"
@@ -247,12 +337,24 @@ export function AdminDashboard() {
                   <option key={k} value={k}>{v}</option>
                 ))}
               </select>
-              <span className="muted-sm">
-                Целостность хеш-цепочки: {chainValid ? 'Подтверждена (SHA-256)' : 'Нарушена!'}
-              </span>
+              <input
+                className="input"
+                placeholder="Фильтр по действию (action)…"
+                value={auditActionFilter}
+                onChange={(e) => setAuditActionFilter(e.target.value)}
+              />
+              <input
+                className="input"
+                placeholder="Фильтр по логину…"
+                value={auditUserFilter}
+                onChange={(e) => setAuditUserFilter(e.target.value)}
+              />
               <a href={getAuditExportUrl()} className="btn btn--secondary btn--sm">
-                Экспорт журнала (CSV)
+                Экспорт (CSV)
               </a>
+            </div>
+            <div className="muted-sm" style={{ marginBottom: '0.65rem' }}>
+              Целостность хеш-цепочки: {chainValid ? 'Подтверждена (SHA-256)' : 'Нарушена!'}
             </div>
 
             <div className="table-list">

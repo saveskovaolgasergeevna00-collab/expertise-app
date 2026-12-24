@@ -5,6 +5,7 @@ import {
   archiveApplication,
   autoRouteApplication,
   fetchApplicationDetail,
+  fetchDirectories,
   fetchExperts,
   generateAuthorRef,
   generateConclusion,
@@ -12,16 +13,19 @@ import {
   getFileInlineUrl,
   previewFile,
   returnApplication,
-  runAiAnalyze,
   setCommission,
   submitApplication,
   submitReview,
+  updateApplication,
+  updateApplicationDirection,
   uploadApplicationFile,
   withdrawApplication,
 } from '../api/applications';
 import {
   ApplicationDetail,
+  ApplicationStatus,
   CHECKBOX_OPTIONS,
+  DirectoryItemInfo,
   ExpertRegistryItem,
   UserInfo,
 } from '../types/domain';
@@ -31,10 +35,49 @@ const FILE_KIND_LABELS: Record<string, string> = {
   material: 'Материал к публикации',
   abstract_ru: 'Реферат на русском языке',
   author_ref_signed: 'Подписанная авторская справка (скан)',
+  author_ref_pdf: 'Авторская справка (PDF)',
+  author_ref_docx: 'Авторская справка (DOCX)',
   author_ref_generated: 'Авторская справка (Приложение № 1)',
   conclusion_pdf: 'Экспертное заключение (PDF)',
   conclusion_docx: 'Экспертное заключение (DOCX)',
 };
+
+const WORKFLOW_STAGES: Array<{ key: string; label: string }> = [
+  { key: 'pending', label: '1. Подача' },
+  { key: 'accepted', label: '2. Проверка' },
+  { key: 'in_review', label: '3. Экспертиза' },
+  { key: 'reviews_collected', label: '4. Мнения собраны' },
+  { key: 'on_signing', label: '5. Заключение' },
+  { key: 'approved', label: '6. Утверждено' },
+  { key: 'archived', label: '7. Архив' },
+];
+
+function getStageIndex(status: ApplicationStatus): number {
+  switch (status) {
+    case 'draft':
+    case 'returned':
+    case 'withdrawn':
+      return -1;
+    case 'pending':
+      return 0;
+    case 'accepted':
+      return 1;
+    case 'in_review':
+    case 'extra_review':
+      return 2;
+    case 'reviews_collected':
+      return 3;
+    case 'on_signing':
+      return 4;
+    case 'approved':
+    case 'rejected':
+      return 5;
+    case 'archived':
+      return 6;
+    default:
+      return 0;
+  }
+}
 
 export function ApplicationDetailModal({
   applicationId,
@@ -60,12 +103,21 @@ export function ApplicationDetailModal({
   } | null>(null);
 
   // Secretary controls
-  const [returnReason, setReturnReason] = useState('Отсутствует или некорректно оформлена авторская справка');
+  const [returnReasons, setReturnReasons] = useState<DirectoryItemInfo[]>([]);
+  const [returnReason, setReturnReason] = useState('');
   const [returnComment, setReturnComment] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
+  const [directions, setDirections] = useState<DirectoryItemInfo[]>([]);
+  const [selectedDirection, setSelectedDirection] = useState('');
   const [selectedExpertIds, setSelectedExpertIds] = useState<number[]>([]);
   const [reviewDeadline, setReviewDeadline] = useState('');
   const [routeNotes, setRouteNotes] = useState<string[]>([]);
+
+  // Author edit controls
+  const [editTitle, setEditTitle] = useState('');
+  const [editPubDate, setEditPubDate] = useState('');
+  const [editPubPlace, setEditPubPlace] = useState('');
+  const [editCoauthors, setEditCoauthors] = useState('');
 
   // Expert controls
   const [checkboxes, setCheckboxes] = useState<string[]>(['А', 'Б']);
@@ -82,15 +134,22 @@ export function ApplicationDetailModal({
     try {
       const data = await fetchApplicationDetail(applicationId);
       setApp(data);
+      setSelectedDirection(data.direction);
+      setEditTitle(data.title);
+      setEditPubDate(data.publication_date);
+      setEditPubPlace(data.publication_place);
+      setEditCoauthors(data.coauthors.join(', '));
       setReviewDeadline(data.review_deadline || '');
-      if (data.commission.length > 0) {
-        setSelectedExpertIds(data.commission.map((c) => c.expert_id));
-      }
+      setSelectedExpertIds(data.commission.map((c) => c.expert_id));
       const myRev = data.reviews.find((r) => r.expert_id === user.id);
       if (myRev) {
         setCheckboxes(myRev.checkboxes);
         setMotivatedOpinion(myRev.motivated_opinion);
         setDecision(myRev.decision);
+      } else {
+        setCheckboxes(['А', 'Б']);
+        setMotivatedOpinion('');
+        setDecision('approve');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки карточки');
@@ -100,12 +159,28 @@ export function ApplicationDetailModal({
   };
 
   useEffect(() => {
+    setPreviewData(null);
+    setRouteNotes([]);
+    setInfoMsg(null);
+    setError(null);
     void loadDetail();
+
     if (user.role === 'secretary') {
       fetchExperts()
         .then(setExperts)
         .catch(() => setExperts([]));
+      fetchDirectories('return_reason')
+        .then((items) => {
+          const active = items.filter((d) => d.is_active);
+          setReturnReasons(active);
+          if (active.length > 0) setReturnReason(active[0].name);
+        })
+        .catch(() => setReturnReasons([]));
     }
+
+    fetchDirectories('direction')
+      .then((items) => setDirections(items.filter((d) => d.is_active)))
+      .catch(() => setDirections([]));
   }, [applicationId]);
 
   const runAction = async (fn: () => Promise<ApplicationDetail>, msg?: string) => {
@@ -115,6 +190,7 @@ export function ApplicationDetailModal({
     try {
       const updated = await fn();
       setApp(updated);
+      setSelectedDirection(updated.direction);
       if (msg) setInfoMsg(msg);
       onUpdated();
     } catch (err) {
@@ -143,8 +219,14 @@ export function ApplicationDetailModal({
     if (!app) return;
     setBusy(true);
     setError(null);
+    setInfoMsg(null);
     try {
-      const res = await autoRouteApplication(app.id, applyNow, reviewDeadline || undefined);
+      const res = await autoRouteApplication(
+        app.id,
+        applyNow,
+        reviewDeadline || undefined,
+        selectedDirection || undefined
+      );
       setRouteNotes(res.suggestion.notes);
       setSelectedExpertIds(res.suggestion.members.map((m) => m.expert_id));
       if (res.application) {
@@ -166,12 +248,28 @@ export function ApplicationDetailModal({
   };
 
   const toggleCheckbox = (code: string) => {
-    setCheckboxes((prev) =>
-      prev.includes(code) ? prev.filter((x) => x !== code) : [...prev, code]
-    );
+    setCheckboxes((prev) => {
+      const exists = prev.includes(code);
+      let next = exists ? prev.filter((c) => c !== code) : [...prev, code];
+
+      // Взаимоисключающие формулировки по ТЗ
+      if (!exists) {
+        if (code === 'А') next = next.filter((c) => c !== 'В');
+        if (code === 'В') {
+          next = next.filter((c) => c !== 'А');
+          setDecision('reject');
+        }
+        if (code === 'Б') next = next.filter((c) => c !== 'Г' && c !== 'Д');
+        if (code === 'Г' || code === 'Д') next = next.filter((c) => c !== 'Б');
+        if (code === 'Д') setDecision('extra_review');
+        if (code === 'Ж') setDecision('return_to_author');
+      }
+      return next;
+    });
   };
 
   const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
+  const stageIndex = app ? getStageIndex(app.status) : -1;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
@@ -183,7 +281,7 @@ export function ApplicationDetailModal({
             </span>
             <h2 className="modal-card__title">{app?.title || 'Загрузка…'}</h2>
           </div>
-          <button type="button" className="btn btn--secondary" onClick={onClose}>
+          <button type="button" className="btn btn--secondary btn--sm" onClick={onClose}>
             Закрыть
           </button>
         </div>
@@ -194,6 +292,26 @@ export function ApplicationDetailModal({
 
         {app && (
           <div className="modal-card__body">
+            {/* Сквозная шкала этапов */}
+            {stageIndex >= 0 && (
+              <div className="stepper" aria-label="Этапы экспертизы">
+                {WORKFLOW_STAGES.map((st, idx) => (
+                  <div
+                    key={st.key}
+                    className={`stepper__item${
+                      idx < stageIndex
+                        ? ' stepper__item--done'
+                        : idx === stageIndex
+                          ? ' stepper__item--current'
+                          : ''
+                    }`}
+                  >
+                    {st.label}
+                  </div>
+                ))}
+              </div>
+            )}
+
             <div className="detail-meta">
               <div>
                 <span className="muted-sm">Статус:</span>{' '}
@@ -219,7 +337,7 @@ export function ApplicationDetailModal({
               </div>
               <div>
                 <span className="muted-sm">Место и дата публикации:</span>{' '}
-                {app.publication_place || '—'} · {app.publication_date} (осталось {app.working_days_left} раб. дн.)
+                {app.publication_place || '—'} · {app.publication_date} (осталось {app.working_days_left} р.д.)
               </div>
               <div>
                 <span className="muted-sm">Язык / Объем:</span> {app.language.toUpperCase()} · {app.pages_count} л.
@@ -266,9 +384,7 @@ export function ApplicationDetailModal({
                             {Math.max(1, Math.round(f.size_bytes / 1024))} КБ)
                           </span>
                           {f.signed_by && (
-                            <div className="muted-sm">
-                              Подписано: {f.signed_by}
-                            </div>
+                            <div className="muted-sm">Подписано: {f.signed_by}</div>
                           )}
                         </div>
                         <div className="file-list__actions">
@@ -326,7 +442,46 @@ export function ApplicationDetailModal({
             {/* Действия Автора */}
             {user.role === 'author' && (app.status === 'draft' || app.status === 'returned') && (
               <section className="detail-section">
-                <h3>Действия автора</h3>
+                <h3>Редактирование и отправка (Автор)</h3>
+                <div className="form-grid" style={{ marginBottom: '0.75rem' }}>
+                  <div className="field field--full">
+                    <label className="field-label">Название материала</label>
+                    <input className="input" value={editTitle} onChange={(e) => setEditTitle(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Место публикации</label>
+                    <input className="input" value={editPubPlace} onChange={(e) => setEditPubPlace(e.target.value)} />
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Дата публикации</label>
+                    <input type="date" className="input" value={editPubDate} onChange={(e) => setEditPubDate(e.target.value)} />
+                  </div>
+                  <div className="field field--full">
+                    <label className="field-label">Соавторы (через запятую)</label>
+                    <input className="input" value={editCoauthors} onChange={(e) => setEditCoauthors(e.target.value)} />
+                  </div>
+                </div>
+                <div className="panel__actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    disabled={busy}
+                    onClick={() =>
+                      void runAction(
+                        () =>
+                          updateApplication(app.id, {
+                            title: editTitle,
+                            publication_date: editPubDate,
+                            publication_place: editPubPlace,
+                            coauthors: editCoauthors.split(',').map((s) => s.trim()).filter(Boolean),
+                          }),
+                        'Данные заявки сохранены.'
+                      )
+                    }
+                  >
+                    Сохранить изменения
+                  </button>
+                </div>
                 <div className="inline-upload">
                   <select
                     className="input"
@@ -344,7 +499,7 @@ export function ApplicationDetailModal({
                   />
                   <button
                     type="button"
-                    className="btn btn--secondary"
+                    className="btn btn--secondary btn--sm"
                     disabled={!extraFile || busy}
                     onClick={() => {
                       if (!extraFile) return;
@@ -370,7 +525,7 @@ export function ApplicationDetailModal({
                       )
                     }
                   >
-                    Сформировать и подписать справку
+                    Сформировать справку
                   </button>
                   <button
                     type="button"
@@ -421,7 +576,7 @@ export function ApplicationDetailModal({
 
                 {app.status === 'pending' && (
                   <div className="secretary-block">
-                    <div className="panel__actions">
+                    <div className="panel__actions" style={{ marginTop: 0 }}>
                       <button
                         type="button"
                         className="btn btn--primary"
@@ -443,12 +598,26 @@ export function ApplicationDetailModal({
                   <div className="secretary-block">
                     <label className="field-label">Возврат на доработку</label>
                     <div className="form-grid">
-                      <input
-                        className="input"
-                        value={returnReason}
-                        onChange={(e) => setReturnReason(e.target.value)}
-                        placeholder="Причина возврата"
-                      />
+                      {returnReasons.length > 0 ? (
+                        <select
+                          className="input"
+                          value={returnReason}
+                          onChange={(e) => setReturnReason(e.target.value)}
+                        >
+                          {returnReasons.map((r) => (
+                            <option key={r.code} value={r.name}>
+                              {r.name}
+                            </option>
+                          ))}
+                        </select>
+                      ) : (
+                        <input
+                          className="input"
+                          value={returnReason}
+                          onChange={(e) => setReturnReason(e.target.value)}
+                          placeholder="Причина возврата"
+                        />
+                      )}
                       <input
                         className="input"
                         value={returnComment}
@@ -473,10 +642,10 @@ export function ApplicationDetailModal({
                   </div>
                 )}
 
-                {['accepted', 'in_review', 'extra_review'].includes(app.status) && (
+                {['pending', 'accepted', 'in_review', 'extra_review'].includes(app.status) && (
                   <div className="secretary-block">
                     <div className="detail-section__head">
-                      <strong>Состав комиссии КВЭК (Маршрут {app.route})</strong>
+                      <strong>Направление и состав комиссии КВЭК (Маршрут {app.route})</strong>
                       <div className="panel__actions" style={{ marginTop: 0 }}>
                         <button
                           type="button"
@@ -495,6 +664,34 @@ export function ApplicationDetailModal({
                           Автоподбор и запуск экспертизы
                         </button>
                       </div>
+                    </div>
+
+                    <div className="inline-upload" style={{ marginBottom: '0.65rem' }}>
+                      <label className="field-label">Направление (определяет секретарь):</label>
+                      <select
+                        className="input"
+                        value={selectedDirection}
+                        onChange={(e) => setSelectedDirection(e.target.value)}
+                      >
+                        {(directions.length ? directions : [{ code: 'DEFAULT', name: app.direction }]).map((d) => (
+                          <option key={d.code} value={d.name}>
+                            {d.name}
+                          </option>
+                        ))}
+                      </select>
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--sm"
+                        disabled={busy || !selectedDirection}
+                        onClick={() =>
+                          void runAction(
+                            () => updateApplicationDirection(app.id, selectedDirection),
+                            'Направление обновлено, маршрут А/Б пересчитан.'
+                          )
+                        }
+                      >
+                        Применить направление
+                      </button>
                     </div>
 
                     {routeNotes.length > 0 && (
@@ -530,11 +727,17 @@ export function ApplicationDetailModal({
                       />
                       <button
                         type="button"
-                        className="btn btn--secondary"
+                        className="btn btn--secondary btn--sm"
                         disabled={busy}
                         onClick={() =>
                           void runAction(
-                            () => setCommission(app.id, selectedExpertIds, reviewDeadline || undefined),
+                            () =>
+                              setCommission(
+                                app.id,
+                                selectedExpertIds,
+                                reviewDeadline || undefined,
+                                selectedDirection || undefined
+                              ),
                             'Состав комиссии сохранен.'
                           )
                         }
@@ -603,50 +806,24 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {/* ИИ-подсветка и ссылки на списки контроля */}
-            {(isExpertOrChair || user.role === 'secretary') && (
+            {/* Справочные ссылки для эксперта */}
+            {isExpertOrChair && (
               <section className="detail-section">
-                <div className="detail-section__head">
-                  <div>
-                    <h3>ИИ-подсветка рисков (вспомогательный инструмент)</h3>
-                    <span className="muted-sm">
-                      Поисковая система ФСТЭК:{' '}
-                      <a href="https://www.ecguide.ru/" target="_blank" rel="noreferrer">
-                        ecguide.ru
-                      </a>
-                    </span>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn--secondary btn--sm"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(
-                        () => runAiAnalyze(app.id),
-                        'Автоматический анализ текста выполнен. Решение принимает эксперт.'
-                      )
-                    }
-                  >
-                    Запустить ИИ-анализ
-                  </button>
+                <h3>Справочные ресурсы экспортного контроля</h3>
+                <div className="muted-sm">
+                  Для проверки сведений используйте:{' '}
+                  <a href="https://www.ecguide.ru/" target="_blank" rel="noreferrer">
+                    Поисковая система ФСТЭК (ecguide.ru) ↗
+                  </a>{' '}
+                  ·{' '}
+                  <a href="https://fstec.ru/" target="_blank" rel="noreferrer">
+                    Списки контролируемых товаров и технологий ФСТЭК России ↗
+                  </a>
                 </div>
-
-                {app.ai_highlights.length > 0 && (
-                  <ul className="file-list">
-                    {app.ai_highlights.map((h) => (
-                      <li key={h.id} className={`ai-item ai-item--${h.severity}`}>
-                        <div>
-                          <strong>[{h.category}]</strong> {h.fragment}
-                          <div className="muted-sm">{h.reason}</div>
-                        </div>
-                      </li>
-                    ))}
-                  </ul>
-                )}
               </section>
             )}
 
-            {/* Мнения экспертов и форма экспертизы */}
+            {/* Мнения экспертов */}
             {app.reviews.length > 0 && (
               <section className="detail-section">
                 <h3>Мнения экспертов ({app.reviews.length} / {Math.max(3, app.commission.length)})</h3>
@@ -683,6 +860,20 @@ export function ApplicationDetailModal({
                 </div>
 
                 <div className="field" style={{ marginTop: '0.75rem' }}>
+                  <label className="field-label">Предпросмотр автоформируемого текста заключения</label>
+                  <pre className="preview-box__text">
+                    {checkboxes.length === 0
+                      ? 'Выберите хотя бы один пункт А–Ж.'
+                      : CHECKBOX_OPTIONS.filter((o) => checkboxes.includes(o.code))
+                          .map((o) => o.label)
+                          .join('\n') +
+                        (motivatedOpinion.trim()
+                          ? `\n\nМотивированное мнение: ${motivatedOpinion.trim()}`
+                          : '')}
+                  </pre>
+                </div>
+
+                <div className="field" style={{ marginTop: '0.75rem' }}>
                   <label className="field-label">Мотивированное мнение эксперта</label>
                   <textarea
                     className="input"
@@ -708,12 +899,19 @@ export function ApplicationDetailModal({
                     type="button"
                     className="btn btn--primary"
                     disabled={busy}
-                    onClick={() =>
-                      void runAction(
-                        () => submitReview(app.id, checkboxes, motivatedOpinion, decision),
-                        'Экспертное мнение подписано и сохранено.'
-                      )
-                    }
+                    onClick={async () => {
+                      setBusy(true);
+                      setError(null);
+                      try {
+                        await submitReview(app.id, checkboxes, motivatedOpinion, decision);
+                        onUpdated();
+                        onClose();
+                      } catch (err) {
+                        setError(err instanceof Error ? err.message : 'Ошибка сохранения экспертного мнения');
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
                   >
                     Подписать экспертное мнение
                   </button>

@@ -1,7 +1,6 @@
 from datetime import date, timedelta
 import io
 import os
-from pathlib import Path
 import tempfile
 
 # Изолируем БД и загрузки до импорта приложения
@@ -19,6 +18,8 @@ import pytest  # noqa: E402
 from app.main import app  # noqa: E402
 from app.services.routing import add_working_days  # noqa: E402
 
+DEMO_PASS = "Sirius2026!"
+
 
 @pytest.fixture(scope="module")
 def client():
@@ -26,11 +27,10 @@ def client():
         yield c
 
 
-def _login(client: TestClient, login: str) -> str:
-    resp = client.post("/auth/sso/login", json={"login": login})
+def _login(client: TestClient, login: str, password: str = DEMO_PASS) -> str:
+    resp = client.post("/auth/login", json={"login": login, "password": password})
     assert resp.status_code == 200, resp.text
-    csrf = resp.json()["csrf_token"]
-    return csrf
+    return resp.json()["csrf_token"]
 
 
 def _make_docx_bytes(text: str) -> bytes:
@@ -50,6 +50,64 @@ def test_health_and_demo_accounts(client: TestClient):
     assert accounts.status_code == 200
     logins = {a["login"] for a in accounts.json()}
     assert {"author1@sirius.ru", "author2@sirius.ru", "secretary@sirius.ru", "chair@sirius.ru", "admin@sirius.ru"} <= logins
+
+
+def test_auth_login_register_and_personal_cabinet(client: TestClient):
+    # Неверный пароль -> 401
+    bad = client.post("/auth/login", json={"login": "author1@sirius.ru", "password": "wrong-password"})
+    assert bad.status_code == 401
+
+    # Регистрация нового автора с коротким паролем -> 400
+    bad_reg = client.post(
+        "/auth/register",
+        json={"login": "newuser@sirius.ru", "password": "123", "full_name": "Новый Автор Тестовый"},
+    )
+    assert bad_reg.status_code == 400
+
+    # Успешная регистрация -> 200, роль всегда author
+    reg = client.post(
+        "/auth/register",
+        json={
+            "login": "newuser@sirius.ru",
+            "password": "MyPassword123!",
+            "full_name": "Новый Автор Тестовый",
+            "department": "НЦ ИТ",
+            "position": "Аспирант",
+            "is_student": True,
+            "supervisor_name": "Петров П.П.",
+        },
+    )
+    assert reg.status_code == 200, reg.text
+    assert reg.json()["user"]["role"] == "author"
+    csrf = reg.json()["csrf_token"]
+
+    # Повторная регистрация тем же логином -> 409
+    dup = client.post(
+        "/auth/register",
+        json={"login": "newuser@sirius.ru", "password": "MyPassword123!", "full_name": "Дубликат"},
+    )
+    assert dup.status_code == 409
+
+    # Личный кабинет: обновление профиля
+    prof = client.patch(
+        "/auth/profile",
+        headers={"X-CSRF-Token": csrf},
+        json={"full_name": "Новый Автор Обновленный", "department": "НЦ ИТ и ИИ"},
+    )
+    assert prof.status_code == 200
+    assert prof.json()["full_name"] == "Новый Автор Обновленный"
+
+    # Личный кабинет: смена пароля
+    chg = client.post(
+        "/auth/change-password",
+        headers={"X-CSRF-Token": csrf},
+        json={"current_password": "MyPassword123!", "new_password": "NewPassword456!"},
+    )
+    assert chg.status_code == 200
+
+    # Вход со старым паролем больше не работает, с новым — работает
+    assert client.post("/auth/login", json={"login": "newuser@sirius.ru", "password": "MyPassword123!"}).status_code == 401
+    assert client.post("/auth/login", json={"login": "newuser@sirius.ru", "password": "NewPassword456!"}).status_code == 200
 
 
 def test_m08_negative_empty_title(client: TestClient):
@@ -138,9 +196,15 @@ def test_m20_conflict_of_interest_and_vacation_routing(client: TestClient):
     apps = client.get("/applications").json()
     m20 = next(a for a in apps if "конфликтом интересов" in a["title"])
 
-    # Попытка назначить Ненашева вручную должна блокироваться (400)
-    users = []
-    # Сначала проверим через auto-route
+    # Секретарь может сменить направление и обратно
+    dir_r = client.patch(
+        f"/applications/{m20['id']}/direction",
+        headers={"X-CSRF-Token": csrf},
+        json={"direction": "Математическая робототехника"},
+    )
+    assert dir_r.status_code == 200
+    assert dir_r.json()["route"] == "A"
+
     route_r = client.post(
         f"/applications/{m20['id']}/auto-route",
         headers={"X-CSRF-Token": csrf},
@@ -169,8 +233,7 @@ def test_m20_conflict_of_interest_and_vacation_routing(client: TestClient):
     assert bad_comm.status_code == 400
 
 
-def test_rbac_isolation_and_expert_download_limit(client: TestClient):
-    # Author 1 видит только свои заявки; чужую заявку Author 2 открыть не может
+def test_rbac_isolation_admin_self_lockout_and_no_ai(client: TestClient):
     _login(client, "author2@sirius.ru")
     a2_apps = client.get("/applications").json()
     a2_id = a2_apps[0]["id"]
@@ -180,17 +243,27 @@ def test_rbac_isolation_and_expert_download_limit(client: TestClient):
     a1_id = a1_apps[0]["id"]
     assert client.get(f"/applications/{a2_id}").status_code == 403
 
-    # Admin не имеет доступа к заявкам и материалам
-    _login(client, "admin@sirius.ru")
+    # Admin не имеет доступа к заявкам и не может заблокировать сам себя
+    csrf_adm = _login(client, "admin@sirius.ru")
     assert client.get("/applications").status_code == 403
     assert client.get(f"/applications/{a1_id}").status_code == 403
+    me_adm = client.get("/auth/me").json()
+    self_block = client.patch(
+        f"/admin/users/{me_adm['id']}",
+        headers={"X-CSRF-Token": csrf_adm},
+        json={"is_active": False},
+    )
+    assert self_block.status_code == 400
 
-    # Эксперт видит только назначенные заявки, может просматривать материал в браузере, но не скачивать (403)
-    _login(client, "expert_rob@sirius.ru")
+    # Эксперт может просматривать материал в браузере, но не скачивать (403); ИИ-эндпоинт удален
+    csrf_exp = _login(client, "expert_rob@sirius.ru")
     exp_apps = client.get("/applications").json()
     assert len(exp_apps) >= 1
     assigned_id = exp_apps[0]["id"]
     detail = client.get(f"/applications/{assigned_id}").json()
+    assert "ai_highlights" not in detail
+    assert client.post(f"/applications/{assigned_id}/ai-analyze", headers={"X-CSRF-Token": csrf_exp}).status_code in (404, 405)
+
     mat_file = next((f for f in detail["files"] if f["file_kind"] == "material"), None)
     assert mat_file is not None
     assert client.get(f"/applications/{assigned_id}/files/{mat_file['id']}/preview").status_code == 200
@@ -227,7 +300,6 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
     sub_r = client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf_a})
     assert sub_r.json()["status"] == "pending"
 
-    # Секретарь принимает и запускает автомаршрутизацию
     csrf_s = _login(client, "secretary@sirius.ru")
     assert client.post(f"/applications/{app_id}/accept", headers={"X-CSRF-Token": csrf_s}).json()["status"] == "accepted"
     routed = client.post(
@@ -238,11 +310,6 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
     assert routed["status"] == "in_review"
     assert len(routed["commission"]) == 3
 
-    # ИИ-подсветка и 3 мнения экспертов
-    ai_r = client.post(f"/applications/{app_id}/ai-analyze", headers={"X-CSRF-Token": csrf_s})
-    assert ai_r.status_code == 200
-    assert len(ai_r.json()["ai_highlights"]) >= 1
-
     for exp_login in ["expert_rob@sirius.ru", "expert_karabelskiy@sirius.ru", "chair@sirius.ru"]:
         csrf_e = _login(client, exp_login)
         rev_r = client.post(
@@ -252,19 +319,16 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
         )
         assert rev_r.status_code == 200
 
-    # Секретарь формирует заключение
     csrf_s = _login(client, "secretary@sirius.ru")
     conc_r = client.post(f"/applications/{app_id}/conclusion", headers={"X-CSRF-Token": csrf_s})
     assert conc_r.status_code == 200
     assert conc_r.json()["status"] == "on_signing"
 
-    # Председатель утверждает
     csrf_c = _login(client, "chair@sirius.ru")
     appr_r = client.post(f"/applications/{app_id}/approve", headers={"X-CSRF-Token": csrf_c})
     assert appr_r.status_code == 200
     assert appr_r.json()["status"] == "approved"
 
-    # Проверка скачивания заключения PDF с кириллицей
     pdf_file = [f for f in appr_r.json()["files"] if f["file_kind"] == "conclusion_pdf"][-1]
     _login(client, "author1@sirius.ru")
     dl = client.get(f"/applications/{app_id}/files/{pdf_file['id']}/download")
@@ -274,7 +338,10 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
     assert "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ" in pdf_text
     assert "Сквозная тестовая статья" in pdf_text
 
-    # Секретарь передает в архив
+    # Предпросмотр заключения возвращает извлеченный текст
+    prev = client.get(f"/applications/{app_id}/files/{pdf_file['id']}/preview").json()
+    assert "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ" in prev["extracted_text"]
+
     csrf_s = _login(client, "secretary@sirius.ru")
     arch_r = client.post(f"/applications/{app_id}/archive", headers={"X-CSRF-Token": csrf_s})
     assert arch_r.status_code == 200
@@ -283,21 +350,15 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
 
 def test_infosec_file_validation_and_csrf(client: TestClient):
     csrf = _login(client, "author1@sirius.ru")
-    apps = client.get("/applications").json()
-    # Создадим черновик
     draft = client.post(
         "/applications",
         headers={"X-CSRF-Token": csrf},
         json={"title": "Проверка ИБ", "publication_date": "2027-03-01"},
     ).json()
 
-    # Без CSRF-заголовка cookie-сессия должна отклоняться (403)
-    no_csrf = client.post(
-        f"/applications/{draft['id']}/withdraw",
-    )
+    no_csrf = client.post(f"/applications/{draft['id']}/withdraw")
     assert no_csrf.status_code == 403
 
-    # Запрещенное расширение .exe
     bad_ext = client.post(
         f"/applications/{draft['id']}/files",
         headers={"X-CSRF-Token": csrf},
@@ -306,7 +367,6 @@ def test_infosec_file_validation_and_csrf(client: TestClient):
     )
     assert bad_ext.status_code == 400
 
-    # Поддельный PDF (не %PDF-)
     bad_magic = client.post(
         f"/applications/{draft['id']}/files",
         headers={"X-CSRF-Token": csrf},
@@ -315,7 +375,6 @@ def test_infosec_file_validation_and_csrf(client: TestClient):
     )
     assert bad_magic.status_code == 400
 
-    # Аудит хеш-цепочки валиден
     _login(client, "admin@sirius.ru")
     audit = client.get("/admin/audit").json()
     assert audit["chain_valid"] is True

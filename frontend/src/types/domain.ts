@@ -60,6 +60,7 @@ export interface ExpertProfileInfo {
   is_primary: boolean;
   status: string;
   deputy_user_id: number | null;
+  deputy_name?: string | null;
 }
 
 export interface UserInfo {
@@ -117,16 +118,6 @@ export interface ExpertReviewInfo {
   signed_at: string;
 }
 
-export interface AIHighlightInfo {
-  id: number;
-  file_id: number | null;
-  category: string;
-  severity: string;
-  fragment: string;
-  reason: string;
-  provider: string;
-}
-
 export interface ApplicationSummary {
   id: number;
   reg_number: string | null;
@@ -147,6 +138,8 @@ export interface ApplicationSummary {
   is_deadline_critical: boolean;
   submitted_at: string | null;
   review_deadline: string | null;
+  return_reason: string | null;
+  secretary_comment: string | null;
   conclusion_reg_number: string | null;
   created_at: string;
 }
@@ -167,7 +160,6 @@ export interface ApplicationDetail extends ApplicationSummary {
   files: ApplicationFileInfo[];
   commission: CommissionMemberInfo[];
   reviews: ExpertReviewInfo[];
-  ai_highlights: AIHighlightInfo[];
 }
 
 export interface DirectoryItemInfo {

@@ -7,7 +7,18 @@ import {
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
 
-function countWorkingDaysRough(targetIso: string): number {
+const RU_HOLIDAYS = new Set([
+  '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05',
+  '2026-01-06', '2026-01-07', '2026-01-08', '2026-02-23', '2026-03-08',
+  '2026-03-09', '2026-05-01', '2026-05-09', '2026-05-11', '2026-06-12',
+  '2026-11-04', '2026-12-31',
+  '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05',
+  '2027-01-06', '2027-01-07', '2027-01-08', '2027-02-23', '2027-03-08',
+  '2027-05-01', '2027-05-03', '2027-05-09', '2027-05-10', '2027-06-12',
+  '2027-06-14', '2027-11-04',
+]);
+
+function countWorkingDays(targetIso: string): number {
   if (!targetIso) return 0;
   const target = new Date(targetIso + 'T00:00:00');
   const today = new Date();
@@ -18,7 +29,10 @@ function countWorkingDaysRough(targetIso: string): number {
   cur.setDate(cur.getDate() + 1);
   while (cur <= target) {
     const day = cur.getDay();
-    if (day !== 0 && day !== 6) count++;
+    const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
+    if (day !== 0 && day !== 6 && !RU_HOLIDAYS.has(iso)) {
+      count++;
+    }
     cur.setDate(cur.getDate() + 1);
   }
   return count;
@@ -29,12 +43,16 @@ export function ApplicationWizard({
   directions,
   materialTypes,
   onCreated,
+  onCancel,
 }: {
   user: UserInfo;
   directions: DirectoryItemInfo[];
   materialTypes: DirectoryItemInfo[];
   onCreated: (app: ApplicationDetail) => void;
+  onCancel?: () => void;
 }) {
+  const [step, setStep] = useState<1 | 2 | 3>(1);
+
   const [title, setTitle] = useState('');
   const [titleRu, setTitleRu] = useState('');
   const [materialType, setMaterialType] = useState('статья');
@@ -59,7 +77,7 @@ export function ApplicationWizard({
   const [error, setError] = useState<string | null>(null);
 
   const workingDays = useMemo(
-    () => countWorkingDaysRough(publicationDate),
+    () => countWorkingDays(publicationDate),
     [publicationDate]
   );
   const dateTooSoon = Boolean(publicationDate) && workingDays < 15;
@@ -70,26 +88,54 @@ export function ApplicationWizard({
       .map((s) => s.trim())
       .filter(Boolean);
 
+  const goNext = () => {
+    setError(null);
+    if (step === 1) {
+      if (!title.trim()) {
+        setError('Укажите название материала.');
+        return;
+      }
+      if (!publicationDate) {
+        setError('Укажите планируемую дату публикации.');
+        return;
+      }
+      setStep(2);
+    } else if (step === 2) {
+      setStep(3);
+    }
+  };
+
   const handleSave = async (submitNow: boolean) => {
     setError(null);
     if (!title.trim()) {
       setError('Укажите название материала.');
+      setStep(1);
       return;
     }
     if (!publicationDate) {
       setError('Укажите планируемую дату публикации.');
+      setStep(1);
+      return;
+    }
+    if (submitNow && dateTooSoon) {
+      setError(
+        `До даты публикации осталось ${workingDays} рабочих дней (требуется не менее 15 рабочих дней). Отправка заблокирована; можно сохранить черновик.`
+      );
       return;
     }
     if (submitNow && !materialFile) {
-      setError('Для отправки на проверку необходимо прикрепить файл материала (DOCX, PDF или TXT).');
+      setError('Для отправки на проверку прикрепите файл материала (DOCX, PDF или TXT).');
+      setStep(2);
       return;
     }
     if (submitNow && language !== 'ru' && !abstractFile) {
-      setError('Для материала на иностранном языке обязателен файл реферата/тезисов на русском языке.');
+      setError('Для материала на иностранном языке обязателен реферат/тезисы на русском языке.');
+      setStep(2);
       return;
     }
     if (submitNow && !signAuthorRef && !signedRefFile) {
-      setError('Подпишите авторскую справку в системе или приложите подписанный PDF.');
+      setError('Подпишите авторскую справку в системе или приложите подписанный скан.');
+      setStep(2);
       return;
     }
 
@@ -127,14 +173,6 @@ export function ApplicationWizard({
         app = await submitApplication(app.id);
       }
 
-      setTitle('');
-      setTitleRu('');
-      setPublicationPlace('');
-      setPublicationDate('');
-      setEditorsText('');
-      setMaterialFile(null);
-      setAbstractFile(null);
-      setSignedRefFile(null);
       onCreated(app);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка при сохранении заявки');
@@ -145,246 +183,343 @@ export function ApplicationWizard({
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
-    void handleSave(true);
+    if (step < 3) {
+      goNext();
+    } else {
+      void handleSave(true);
+    }
   };
 
   return (
     <form className="panel" onSubmit={handleSubmitForm}>
-      <h2 className="panel__title">Подача новой заявки на экспертизу</h2>
-
-      <div className="form-grid">
-        <div className="field field--full">
-          <label className="field-label" htmlFor="w-title">
-            Название материала *
-          </label>
-          <input
-            id="w-title"
-            className="input"
-            value={title}
-            onChange={(e) => setTitle(e.target.value)}
-            placeholder="Например: Алгоритм планирования траекторий роя учебных роботов"
-          />
+      <div className="panel__head">
+        <div>
+          <h2 className="panel__title">Мастер подачи заявки на экспертизу</h2>
+          <p className="muted-sm" style={{ margin: '0.2rem 0 0' }}>
+            Заполните данные, приложите файлы и проверьте комплектность перед отправкой секретарю КВЭК
+          </p>
         </div>
+        {onCancel && (
+          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+            Вернуться к списку
+          </button>
+        )}
+      </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-type">
-            Вид материала
-          </label>
-          <select
-            id="w-type"
-            className="input"
-            value={materialType}
-            onChange={(e) => setMaterialType(e.target.value)}
-          >
-            {(materialTypes.length ? materialTypes : [{ code: 'article', name: 'статья' }]).map((m) => (
-              <option key={m.code} value={m.name}>
-                {m.name}
-              </option>
-            ))}
-          </select>
-        </div>
+      <div className="wizard-steps">
+        <button
+          type="button"
+          className={`wizard-step${step === 1 ? ' wizard-step--active' : step > 1 ? ' wizard-step--done' : ''}`}
+          onClick={() => setStep(1)}
+        >
+          <span className="wizard-step__num">1</span>
+          <span>Данные материала</span>
+        </button>
+        <button
+          type="button"
+          className={`wizard-step${step === 2 ? ' wizard-step--active' : step > 2 ? ' wizard-step--done' : ''}`}
+          onClick={() => setStep(2)}
+        >
+          <span className="wizard-step__num">2</span>
+          <span>Файлы и справка</span>
+        </button>
+        <button
+          type="button"
+          className={`wizard-step${step === 3 ? ' wizard-step--active' : ''}`}
+          onClick={() => setStep(3)}
+        >
+          <span className="wizard-step__num">3</span>
+          <span>Проверка и отправка</span>
+        </button>
+      </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-dir">
-            Направление (определяет маршрут А / Б)
-          </label>
-          <select
-            id="w-dir"
-            className="input"
-            value={direction}
-            onChange={(e) => setDirection(e.target.value)}
-          >
-            {(directions.length
-              ? directions
-              : [{ code: 'DIR_ROB', name: 'Математическая робототехника' }]
-            ).map((d) => (
-              <option key={d.code} value={d.name}>
-                {d.name}
-              </option>
-            ))}
-          </select>
-        </div>
+      {step === 1 && (
+        <div className="form-grid">
+          <div className="field field--full">
+            <label className="field-label" htmlFor="w-title">
+              Название материала *
+            </label>
+            <input
+              id="w-title"
+              className="input"
+              value={title}
+              onChange={(e) => setTitle(e.target.value)}
+              placeholder="Например: Тестовый алгоритм планирования траекторий роя учебных роботов"
+            />
+          </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-place">
-            Место публикации (журнал / конференция)
-          </label>
-          <input
-            id="w-place"
-            className="input"
-            value={publicationPlace}
-            onChange={(e) => setPublicationPlace(e.target.value)}
-            placeholder="Журнал «Вестник учебной робототехники»"
-          />
-        </div>
+          <div className="field">
+            <label className="field-label" htmlFor="w-type">
+              Вид материала
+            </label>
+            <select
+              id="w-type"
+              className="input"
+              value={materialType}
+              onChange={(e) => setMaterialType(e.target.value)}
+            >
+              {(materialTypes.length ? materialTypes : [{ code: 'article', name: 'статья' }]).map((m) => (
+                <option key={m.code} value={m.name}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          </div>
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-date">
-            Планируемая дата публикации *
-          </label>
-          <input
-            id="w-date"
-            type="date"
-            className={`input${dateTooSoon ? ' input--error' : ''}`}
-            value={publicationDate}
-            onChange={(e) => setPublicationDate(e.target.value)}
-          />
-          {dateTooSoon && (
-            <span className="field-error">
-              До публикации ~{workingDays} раб. дн. (по Положению требуется не менее 15 рабочих дней — отправка будет заблокирована).
-            </span>
+          <div className="field">
+            <label className="field-label" htmlFor="w-dir">
+              Предварительное направление (уточняется секретарем КВЭК)
+            </label>
+            <select
+              id="w-dir"
+              className="input"
+              value={direction}
+              onChange={(e) => setDirection(e.target.value)}
+            >
+              {(directions.length
+                ? directions
+                : [{ code: 'DIR_ROB', name: 'Математическая робототехника' }]
+              ).map((d) => (
+                <option key={d.code} value={d.name}>
+                  {d.name}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-place">
+              Место публикации (журнал / конференция / диссовет)
+            </label>
+            <input
+              id="w-place"
+              className="input"
+              value={publicationPlace}
+              onChange={(e) => setPublicationPlace(e.target.value)}
+              placeholder="Журнал «Вестник учебной робототехники»"
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-date">
+              Планируемая дата публикации * (не менее 15 рабочих дней)
+            </label>
+            <input
+              id="w-date"
+              type="date"
+              className={`input${dateTooSoon ? ' input--error' : ''}`}
+              value={publicationDate}
+              onChange={(e) => setPublicationDate(e.target.value)}
+            />
+            {publicationDate && (
+              <span className={dateTooSoon ? 'field-error' : 'muted-sm'}>
+                {dateTooSoon
+                  ? `Осталось ${workingDays} раб. дн. (требуется >= 15 раб. дн.) — отправка будет заблокирована.`
+                  : `Осталось ${workingDays} рабочих дней (срок соответствует Положению).`}
+              </span>
+            )}
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-lang">
+              Язык материала
+            </label>
+            <select
+              id="w-lang"
+              className="input"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+            >
+              <option value="ru">Русский (ru)</option>
+              <option value="en">Английский (en) — потребуется реферат на русском</option>
+              <option value="other">Другой иностранный — потребуется реферат на русском</option>
+            </select>
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-pages">
+              Количество листов
+            </label>
+            <input
+              id="w-pages"
+              type="number"
+              min={1}
+              className="input"
+              value={pagesCount}
+              onChange={(e) => setPagesCount(Number(e.target.value))}
+            />
+          </div>
+
+          {language !== 'ru' && (
+            <div className="field field--full">
+              <label className="field-label" htmlFor="w-title-ru">
+                Перевод названия на русский язык
+              </label>
+              <input
+                id="w-title-ru"
+                className="input"
+                value={titleRu}
+                onChange={(e) => setTitleRu(e.target.value)}
+                placeholder="Название материала на русском языке"
+              />
+            </div>
+          )}
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-coauthors">
+              Автор и соавторы (через запятую)
+            </label>
+            <input
+              id="w-coauthors"
+              className="input"
+              value={coauthorsText}
+              onChange={(e) => setCoauthorsText(e.target.value)}
+            />
+          </div>
+
+          <div className="field">
+            <label className="field-label" htmlFor="w-editors">
+              Редакторы материала (для проверки конфликта интересов)
+            </label>
+            <input
+              id="w-editors"
+              className="input"
+              value={editorsText}
+              onChange={(e) => setEditorsText(e.target.value)}
+              placeholder="Если применимо"
+            />
+          </div>
+
+          <div className="field field--full checkbox-row">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={isStudentWork}
+                onChange={(e) => setIsStudentWork(e.target.checked)}
+              />
+              Автор является обучающимся (добавить подпись научного руководителя в авторскую справку)
+            </label>
+          </div>
+
+          {isStudentWork && (
+            <div className="field field--full">
+              <label className="field-label" htmlFor="w-sup">
+                ФИО научного руководителя
+              </label>
+              <input
+                id="w-sup"
+                className="input"
+                value={supervisorName}
+                onChange={(e) => setSupervisorName(e.target.value)}
+                placeholder="Например: Петров П.П."
+              />
+            </div>
           )}
         </div>
+      )}
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-lang">
-            Язык материала
-          </label>
-          <select
-            id="w-lang"
-            className="input"
-            value={language}
-            onChange={(e) => setLanguage(e.target.value)}
-          >
-            <option value="ru">Русский (ru)</option>
-            <option value="en">Английский (en) — требуется реферат на русском</option>
-            <option value="other">Другой иностранный — требуется реферат на русском</option>
-          </select>
-        </div>
-
-        <div className="field">
-          <label className="field-label" htmlFor="w-pages">
-            Количество листов
-          </label>
-          <input
-            id="w-pages"
-            type="number"
-            min={1}
-            className="input"
-            value={pagesCount}
-            onChange={(e) => setPagesCount(Number(e.target.value))}
-          />
-        </div>
-
-        {language !== 'ru' && (
+      {step === 2 && (
+        <div className="form-grid">
           <div className="field field--full">
-            <label className="field-label" htmlFor="w-title-ru">
-              Перевод названия на русский язык
+            <label className="field-label" htmlFor="w-file-mat">
+              Файл материала к открытому опубликованию (DOCX, PDF, TXT) *
             </label>
             <input
-              id="w-title-ru"
-              className="input"
-              value={titleRu}
-              onChange={(e) => setTitleRu(e.target.value)}
-              placeholder="Название материала на русском языке"
-            />
-          </div>
-        )}
-
-        <div className="field">
-          <label className="field-label" htmlFor="w-coauthors">
-            Автор и соавторы (через запятую)
-          </label>
-          <input
-            id="w-coauthors"
-            className="input"
-            value={coauthorsText}
-            onChange={(e) => setCoauthorsText(e.target.value)}
-          />
-        </div>
-
-        <div className="field">
-          <label className="field-label" htmlFor="w-editors">
-            Редакторы (через запятую, если есть)
-          </label>
-          <input
-            id="w-editors"
-            className="input"
-            value={editorsText}
-            onChange={(e) => setEditorsText(e.target.value)}
-            placeholder="Для проверки конфликта интересов"
-          />
-        </div>
-
-        <div className="field field--full checkbox-row">
-          <label className="checkbox-label">
-            <input
-              type="checkbox"
-              checked={isStudentWork}
-              onChange={(e) => setIsStudentWork(e.target.checked)}
-            />
-            Автор является обучающимся (включить блок научного руководителя в авторскую справку)
-          </label>
-        </div>
-
-        {isStudentWork && (
-          <div className="field field--full">
-            <label className="field-label" htmlFor="w-sup">
-              ФИО научного руководителя
-            </label>
-            <input
-              id="w-sup"
-              className="input"
-              value={supervisorName}
-              onChange={(e) => setSupervisorName(e.target.value)}
-              placeholder="Например: Петров П.П."
-            />
-          </div>
-        )}
-
-        <div className="field">
-          <label className="field-label" htmlFor="w-file-mat">
-            Файл материала (DOCX / PDF / TXT) *
-          </label>
-          <input
-            id="w-file-mat"
-            type="file"
-            accept=".docx,.pdf,.doc,.txt"
-            onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
-          />
-        </div>
-
-        {language !== 'ru' && (
-          <div className="field">
-            <label className="field-label" htmlFor="w-file-abs">
-              Реферат / тезисы на русском языке *
-            </label>
-            <input
-              id="w-file-abs"
+              id="w-file-mat"
               type="file"
+              className="input"
               accept=".docx,.pdf,.doc,.txt"
-              onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
+              onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
             />
+            {materialFile && <span className="muted-sm">Выбран файл: {materialFile.name}</span>}
           </div>
-        )}
 
-        <div className="field">
-          <label className="field-label" htmlFor="w-file-ref">
-            Скан подписанной авторской справки (опционально)
-          </label>
-          <input
-            id="w-file-ref"
-            type="file"
-            accept=".pdf,.docx"
-            onChange={(e) => setSignedRefFile(e.target.files?.[0] || null)}
-          />
-        </div>
+          {language !== 'ru' && (
+            <div className="field field--full">
+              <label className="field-label" htmlFor="w-file-abs">
+                Реферат / тезисы на русском языке (обязательно для иностранного языка) *
+              </label>
+              <input
+                id="w-file-abs"
+                type="file"
+                className="input"
+                accept=".docx,.pdf,.doc,.txt"
+                onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
+              />
+              {abstractFile && <span className="muted-sm">Выбран файл: {abstractFile.name}</span>}
+            </div>
+          )}
 
-        <div className="field field--full checkbox-row">
-          <label className="checkbox-label">
+          <div className="field field--full">
+            <label className="field-label" htmlFor="w-file-ref">
+              Скан авторской справки с подписью научного руководителя (PDF / DOCX, опционально)
+            </label>
             <input
-              type="checkbox"
-              checked={signAuthorRef}
-              onChange={(e) => setSignAuthorRef(e.target.checked)}
+              id="w-file-ref"
+              type="file"
+              className="input"
+              accept=".pdf,.docx"
+              onChange={(e) => setSignedRefFile(e.target.files?.[0] || null)}
             />
-            Сформировать авторскую справку (Приложение № 1) и подписать электронной подписью в системе
-          </label>
+            {signedRefFile && <span className="muted-sm">Выбран файл: {signedRefFile.name}</span>}
+          </div>
+
+          <div className="field field--full checkbox-row">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={signAuthorRef}
+                onChange={(e) => setSignAuthorRef(e.target.checked)}
+              />
+              Автоматически сформировать Авторскую справку (Приложение № 1 в PDF и DOCX) и зафиксировать электронную подпись в журнале аудита
+            </label>
+          </div>
         </div>
-      </div>
+      )}
+
+      {step === 3 && (
+        <div className="wizard-summary">
+          <div className="detail-meta">
+            <div><span className="muted-sm">Название:</span> {title || '—'}</div>
+            <div><span className="muted-sm">Вид материала:</span> {materialType}</div>
+            <div><span className="muted-sm">Направление:</span> {direction}</div>
+            <div><span className="muted-sm">Место публикации:</span> {publicationPlace || '—'}</div>
+            <div>
+              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} ({workingDays} р.д.)
+            </div>
+            <div><span className="muted-sm">Язык / Объем:</span> {language.toUpperCase()} / {pagesCount} л.</div>
+            <div><span className="muted-sm">Авторы:</span> {coauthorsText || '—'}</div>
+            <div><span className="muted-sm">Редакторы:</span> {editorsText || '—'}</div>
+            <div><span className="muted-sm">Файл материала:</span> {materialFile ? materialFile.name : 'Не прикреплен'}</div>
+            {language !== 'ru' && (
+              <div><span className="muted-sm">Реферат (RU):</span> {abstractFile ? abstractFile.name : 'Не прикреплен'}</div>
+            )}
+            <div>
+              <span className="muted-sm">Авторская справка:</span>{' '}
+              {signAuthorRef ? 'Сформировать и подписать в системе' : signedRefFile ? signedRefFile.name : 'Не указана'}
+            </div>
+          </div>
+          {dateTooSoon && (
+            <div className="alert alert--warn">
+              Срок до публикации менее 15 рабочих дней — вы можете сохранить заявку как черновик, отправка на проверку заблокирована Положением.
+            </div>
+          )}
+        </div>
+      )}
 
       {error && <div className="alert alert--error">{error}</div>}
 
       <div className="panel__actions">
+        {step > 1 && (
+          <button
+            type="button"
+            className="btn btn--secondary"
+            disabled={busy}
+            onClick={() => setStep((s) => (s === 3 ? 2 : 1))}
+          >
+            Назад
+          </button>
+        )}
         <button
           type="button"
           className="btn btn--secondary"
@@ -393,9 +528,15 @@ export function ApplicationWizard({
         >
           Сохранить черновик
         </button>
-        <button type="submit" className="btn btn--primary" disabled={busy}>
-          {busy ? 'Отправка…' : 'Подписать справку и отправить'}
-        </button>
+        {step < 3 ? (
+          <button type="submit" className="btn btn--primary">
+            Далее →
+          </button>
+        ) : (
+          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon}>
+            {busy ? 'Отправка…' : 'Подписать и отправить на проверку'}
+          </button>
+        )}
       </div>
     </form>
   );

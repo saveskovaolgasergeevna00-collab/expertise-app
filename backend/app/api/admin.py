@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session, joinedload
 from app.core.database import get_db
 from app.core.security import (
     get_current_user,
+    hash_password,
     log_audit,
     require_roles,
     verify_audit_chain,
@@ -33,6 +34,7 @@ VALID_EXPERT_STATUSES = {"available", "vacation", "business_trip", "inactive"}
 
 class UserCreateRequest(BaseModel):
     login: str
+    password: str = "Sirius2026!"
     full_name: str
     role: str
     position: str = ""
@@ -49,6 +51,7 @@ class UserUpdateRequest(BaseModel):
     is_active: bool | None = None
     is_student: bool | None = None
     supervisor_name: str | None = None
+    new_password: str | None = None
 
 
 class ExpertUpdateRequest(BaseModel):
@@ -140,11 +143,14 @@ def create_user(
     clean_login = payload.login.strip().lower()
     if not clean_login or not payload.full_name.strip():
         raise HTTPException(status_code=400, detail="Логин и ФИО обязательны.")
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=400, detail="Пароль должен содержать не менее 8 символов.")
     if db.scalar(select(User).where(User.login == clean_login)):
         raise HTTPException(status_code=409, detail="Пользователь с таким логином уже существует.")
 
     user = User(
         login=clean_login,
+        password_hash=hash_password(payload.password),
         full_name=payload.full_name.strip(),
         role=payload.role,
         position=payload.position.strip(),
@@ -183,6 +189,12 @@ def update_user(
     user = db.get(User, user_id)
     if not user:
         raise HTTPException(status_code=404, detail="Пользователь не найден.")
+    if user.id == admin_user.id:
+        if payload.is_active is False or (payload.role is not None and payload.role != "admin"):
+            raise HTTPException(
+                status_code=400,
+                detail="Нельзя заблокировать или лишить прав собственную учетную запись администратора.",
+            )
     if payload.role is not None:
         if payload.role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Недопустимая роль.")
@@ -203,6 +215,10 @@ def update_user(
         user.is_student = payload.is_student
     if payload.supervisor_name is not None:
         user.supervisor_name = payload.supervisor_name
+    if payload.new_password is not None and payload.new_password.strip():
+        if len(payload.new_password) < 8:
+            raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
+        user.password_hash = hash_password(payload.new_password)
 
     ip = request.client.host if request.client else ""
     log_audit(

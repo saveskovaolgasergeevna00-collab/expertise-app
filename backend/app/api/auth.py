@@ -12,19 +12,59 @@ from app.core.security import (
     SESSION_COOKIE_NAME,
     create_access_token,
     get_current_user,
+    hash_password,
     log_audit,
     verify_csrf,
+    verify_password,
 )
 from app.models.models import ExpertProfile, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
+DEMO_PASSWORD = "Sirius2026!"
+VALID_EXPERT_SELF_STATUSES = {"available", "vacation", "business_trip"}
 
-class SSOLoginRequest(BaseModel):
+
+class LoginRequest(BaseModel):
     login: str
+    password: str
 
 
-def _serialize_user(user: User, profile: ExpertProfile | None = None) -> dict:
+class RegisterRequest(BaseModel):
+    login: str
+    password: str
+    full_name: str
+    department: str = ""
+    position: str = ""
+    is_student: bool = False
+    supervisor_name: str | None = None
+
+
+class ProfileUpdateRequest(BaseModel):
+    full_name: str | None = None
+    position: str | None = None
+    department: str | None = None
+    is_student: bool | None = None
+    supervisor_name: str | None = None
+    expert_status: str | None = None
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str
+    new_password: str
+
+
+def _serialize_user(
+    user: User,
+    profile: ExpertProfile | None = None,
+    db: Session | None = None,
+) -> dict:
+    deputy_name: str | None = None
+    if profile and profile.deputy_user_id and db is not None:
+        dep = db.get(User, profile.deputy_user_id)
+        if dep:
+            deputy_name = dep.full_name
+
     return {
         "id": user.id,
         "login": user.login,
@@ -41,49 +81,16 @@ def _serialize_user(user: User, profile: ExpertProfile | None = None) -> dict:
             "is_primary": profile.is_primary,
             "status": profile.status,
             "deputy_user_id": profile.deputy_user_id,
+            "deputy_name": deputy_name,
         }
         if profile
         else None,
     }
 
 
-@router.get("/demo-accounts")
-def list_demo_accounts(db: Session = Depends(get_db)):
-    users = db.scalars(
-        select(User).where(User.is_active.is_(True)).order_by(User.id.asc())
-    ).all()
-    return [
-        {
-            "login": u.login,
-            "full_name": u.full_name,
-            "role": u.role,
-            "position": u.position,
-            "department": u.department,
-        }
-        for u in users
-    ]
-
-
-@router.post("/sso/login")
-def sso_login(
-    payload: SSOLoginRequest,
-    request: Request,
-    response: Response,
-    db: Session = Depends(get_db),
-):
-    clean_login = payload.login.strip().lower()
-    user = db.scalar(select(User).where(User.login == clean_login))
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Пользователь не найден в корпоративном каталоге SSO.",
-        )
-    if not user.is_active:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Учетная запись заблокирована администратором.",
-        )
-
+def _issue_session(
+    response: Response, user: User, db: Session
+) -> dict:
     token = create_access_token(user)
     csrf_token = secrets.token_hex(24)
 
@@ -108,15 +115,106 @@ def sso_login(
     )
 
     profile = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
-    ip = request.client.host if request.client else ""
-    log_audit(db, user, "LOGIN_SSO", "user", user.id, {"login": user.login}, ip)
-    db.commit()
-
     return {
-        "user": _serialize_user(user, profile),
+        "user": _serialize_user(user, profile, db),
         "csrf_token": csrf_token,
         "access_token": token,
     }
+
+
+@router.get("/demo-accounts")
+def list_demo_accounts(db: Session = Depends(get_db)):
+    users = db.scalars(
+        select(User).where(User.is_active.is_(True)).order_by(User.id.asc())
+    ).all()
+    return [
+        {
+            "login": u.login,
+            "full_name": u.full_name,
+            "role": u.role,
+            "position": u.position,
+            "department": u.department,
+        }
+        for u in users
+    ]
+
+
+@router.post("/login")
+def login(
+    payload: LoginRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    clean_login = payload.login.strip().lower()
+    user = db.scalar(select(User).where(User.login == clean_login))
+    if not user or not verify_password(payload.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Неверный логин или пароль.",
+        )
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Учетная запись заблокирована администратором.",
+        )
+
+    session_data = _issue_session(response, user, db)
+    ip = request.client.host if request.client else ""
+    log_audit(db, user, "LOGIN", "user", user.id, {"login": user.login}, ip)
+    db.commit()
+    return session_data
+
+
+@router.post("/register")
+def register(
+    payload: RegisterRequest,
+    request: Request,
+    response: Response,
+    db: Session = Depends(get_db),
+):
+    clean_login = payload.login.strip().lower()
+    clean_name = payload.full_name.strip()
+
+    if len(clean_name) < 3:
+        raise HTTPException(status_code=400, detail="Укажите полное ФИО (не менее 3 символов).")
+    if "@" not in clean_login or "." not in clean_login.split("@")[-1]:
+        raise HTTPException(status_code=400, detail="Укажите корректный корпоративный email.")
+    if len(payload.password) < 8:
+        raise HTTPException(status_code=400, detail="Пароль должен содержать не менее 8 символов.")
+    if db.scalar(select(User).where(User.login == clean_login)):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Пользователь с таким логином уже зарегистрирован.",
+        )
+
+    user = User(
+        login=clean_login,
+        password_hash=hash_password(payload.password),
+        full_name=clean_name,
+        role="author",
+        position=payload.position.strip(),
+        department=payload.department.strip(),
+        is_active=True,
+        is_student=payload.is_student,
+        supervisor_name=payload.supervisor_name.strip() if payload.supervisor_name else None,
+    )
+    db.add(user)
+    db.flush()
+
+    session_data = _issue_session(response, user, db)
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        user,
+        "REGISTER_USER",
+        "user",
+        user.id,
+        {"login": user.login, "role": user.role},
+        ip,
+    )
+    db.commit()
+    return session_data
 
 
 @router.get("/me")
@@ -127,7 +225,69 @@ def get_me(
     profile = db.scalar(
         select(ExpertProfile).where(ExpertProfile.user_id == current_user.id)
     )
-    return _serialize_user(current_user, profile)
+    return _serialize_user(current_user, profile, db)
+
+
+@router.patch("/profile", dependencies=[Depends(verify_csrf)])
+def update_profile(
+    payload: ProfileUpdateRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if payload.full_name is not None:
+        clean_name = payload.full_name.strip()
+        if len(clean_name) < 3:
+            raise HTTPException(status_code=400, detail="ФИО должно содержать не менее 3 символов.")
+        current_user.full_name = clean_name
+    if payload.position is not None:
+        current_user.position = payload.position.strip()
+    if payload.department is not None:
+        current_user.department = payload.department.strip()
+    if payload.is_student is not None:
+        current_user.is_student = payload.is_student
+    if payload.supervisor_name is not None:
+        current_user.supervisor_name = payload.supervisor_name.strip() or None
+
+    profile = db.scalar(
+        select(ExpertProfile).where(ExpertProfile.user_id == current_user.id)
+    )
+    if payload.expert_status is not None and profile is not None:
+        if payload.expert_status not in VALID_EXPERT_SELF_STATUSES:
+            raise HTTPException(status_code=400, detail="Недопустимый статус доступности эксперта.")
+        profile.status = payload.expert_status
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        current_user,
+        "UPDATE_PROFILE",
+        "user",
+        current_user.id,
+        {"full_name": current_user.full_name},
+        ip,
+    )
+    db.commit()
+    return _serialize_user(current_user, profile, db)
+
+
+@router.post("/change-password", dependencies=[Depends(verify_csrf)])
+def change_password(
+    payload: ChangePasswordRequest,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if not verify_password(payload.current_password, current_user.password_hash):
+        raise HTTPException(status_code=400, detail="Текущий пароль указан неверно.")
+    if len(payload.new_password) < 8:
+        raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
+
+    current_user.password_hash = hash_password(payload.new_password)
+    ip = request.client.host if request.client else ""
+    log_audit(db, current_user, "CHANGE_PASSWORD", "user", current_user.id, {}, ip)
+    db.commit()
+    return {"status": "ok"}
 
 
 @router.post("/logout", dependencies=[Depends(verify_csrf)])

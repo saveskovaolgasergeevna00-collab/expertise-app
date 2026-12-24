@@ -30,11 +30,6 @@ class Settings:
         self.MAX_UPLOAD_MB: int = int(os.getenv("MAX_UPLOAD_MB", "15"))
         self.MAX_UPLOAD_BYTES: int = self.MAX_UPLOAD_MB * 1024 * 1024
 
-        self.AI_PROVIDER: str = os.getenv("AI_PROVIDER", "local")
-        self.AI_API_BASE_URL: str = os.getenv("AI_API_BASE_URL", "")
-        self.AI_API_KEY: str = os.getenv("AI_API_KEY", "")
-        self.AI_MODEL: str = os.getenv("AI_MODEL", "")
-
         self.COOKIE_SECURE: bool = (
             os.getenv("COOKIE_SECURE", "false").lower() == "true"
         )
