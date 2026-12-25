@@ -102,7 +102,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
     <div style={{ position: 'fixed', inset: 0, zIndex: 1300, background: '#0f172a', display: 'flex', flexDirection: 'column', height: '100vh' }}>
       <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', background: '#0f172a', color: '#fff', borderBottom: '1px solid #334155', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <strong>🤖 Совмещённая ИИ-экспертиза:</strong>
+          <strong>🤖 ИИ-чат КВЭК · Локальная модель · 152-ФЗ:</strong>
           <span style={{ color: '#38bdf8', fontSize: 13 }}>{title}</span>
         </div>
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
@@ -140,7 +140,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
 
         <div style={{ width: (100 - splitPct) + '%', display: 'flex', flexDirection: 'column', background: '#f8fafc' }}>
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', background: '#e0f2fe', borderBottom: '1px solid #bae6fd', fontSize: 12 }}>
-            <span style={{ fontWeight: 700, color: '#0369a1' }}>💬 ИИ-ассистент КВЭК (память сессии)</span>
+            <span style={{ fontWeight: 700, color: '#0369a1' }}>💬 Диалог с ИИ КВЭК (память по документу)</span>
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <span>Шрифт:</span>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => setChatZoom((z) => Math.max(80, z - 10))}>−</button>
@@ -153,9 +153,27 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
             {messages.length === 0 && (
               <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 10, padding: 12 }}>
                 <p style={{ margin: '0 0 8px' }}>Документ открыт слева. Нажмите кнопку ниже, чтобы ИИ проверил материал по пунктам <b>А–Ж</b> и подсветил ключевые фрагменты в тексте:</p>
-                <button type="button" className="btn btn--primary btn--sm" onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}>
-                  ✨ Проверить материал по пунктам А–Ж
-                </button>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  <button type="button" className="btn btn--primary btn--sm" onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}>
+                    ✨ Проверить А–Ж
+                  </button>
+                  <button type="button" className="btn btn--secondary btn--sm" onClick={() => void send('Проверь текст на признаки гостайны, ДСП, списков ФСТЭК и двойного назначения.')}>
+                    ⚠️ Риски ФСТЭК
+                  </button>
+                  <button type="button" className="btn btn--secondary btn--sm" onClick={async () => {
+                    const note = window.prompt('Введите обезличенный эталон вывода КВЭК для дообучения ИИ (без ФИО и закрытых данных):');
+                    if (!note || note.trim().length < 4) return;
+                    const csrf = document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+                    const r = await fetch('/api/applications/' + appId + '/ai-train', {
+                      method: 'POST', credentials: 'include',
+                      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+                      body: JSON.stringify({ pattern_note: note.trim() }),
+                    });
+                    if (r.ok) alert('Эталон сохранён в базу знаний КВЭК!');
+                  }}>
+                    🎓 Дообучить
+                  </button>
+                </div>
               </div>
             )}
             {messages.map((m, i) => (

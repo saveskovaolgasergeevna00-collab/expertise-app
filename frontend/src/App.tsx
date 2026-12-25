@@ -144,7 +144,7 @@ export function App() {
           </>
         )}
       </main>
-      <AiRightDrawer user={user} />
+      
     </div>
   );
 }
