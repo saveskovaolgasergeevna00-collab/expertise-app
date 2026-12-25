@@ -1,7 +1,7 @@
 services:
   db:
-    mem_limit: 192m
     image: postgres:16-alpine
+    mem_limit: 192m
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ekspertiza}
@@ -16,16 +16,15 @@ services:
       retries: 10
 
   backend:
-    mem_limit: 256m
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
     build:
       context: ./backend
       dockerfile: Dockerfile
+    mem_limit: 256m
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     depends_on:
       db:
-    mem_limit: 192m
         condition: service_healthy
     ports:
       - "8000:8000"
@@ -46,16 +45,13 @@ services:
       retries: 10
 
   frontend:
-    mem_limit: 64m
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    mem_limit: 64m
     restart: unless-stopped
     depends_on:
       backend:
-    mem_limit: 256m
-    extra_hosts:
-      - "host.docker.internal:host-gateway"
         condition: service_healthy
     ports:
       - "3000:8080"
