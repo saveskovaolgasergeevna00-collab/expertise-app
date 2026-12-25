@@ -1392,11 +1392,21 @@ def train_ai_on_case(
     return {"status": "ok", "total_examples": total}
 
 
+from pydantic import Field
+import time as _time
+_AI_RATE_BUCKET: dict[int, list[float]] = {}
+
 class AiChatPayload(BaseModel):
-    message: str
+    message: str = Field(min_length=1, max_length=2000)
 
 @router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
 def run_ai_chat(app_id: int, payload: AiChatPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    now_ts = _time.time()
+    hist = [t for t in _AI_RATE_BUCKET.get(current_user.id, []) if now_ts - t < 60]
+    if len(hist) >= 10:
+        raise HTTPException(status_code=429, detail="Слишком много запросов к ИИ (лимит: 10 в минуту).")
+    hist.append(now_ts)
+    _AI_RATE_BUCKET[current_user.id] = hist
     if current_user.role == "admin":
         raise HTTPException(status_code=403, detail="Администратор не имеет доступа к материалам.")
     app_obj = db.get(Application, app_id)
