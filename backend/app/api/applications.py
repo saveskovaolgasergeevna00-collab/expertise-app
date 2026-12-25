@@ -1361,10 +1361,7 @@ def generate_conclusion(
             detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
         )
 
-    has_dissent = any(
-        r.decision == "reject" or any(c in {"В", "Г", "Д", "Е", "Ж"} for c in (r.checkboxes or []))
-        for r in reviews
-    )
+    has_dissent = any(r.decision == "reject" for r in reviews)
     if has_dissent and app.status == "reviews_collected":
         raise HTTPException(
             status_code=400,

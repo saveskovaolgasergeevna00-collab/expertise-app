@@ -384,8 +384,8 @@ def delete_admin_application(
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
-    if not app:
-        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    if not app or app.status == "archived":
+        raise HTTPException(status_code=404, detail="Заявка не найдена или уже перемещена в архив.")
 
     stored_filenames = db.scalars(
         select(ApplicationFile.stored_filename).where(ApplicationFile.application_id == app_id)
