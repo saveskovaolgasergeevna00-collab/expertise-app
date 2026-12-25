@@ -12,7 +12,7 @@ import {
   getAuditExportUrl,
   toggleDirectoryEntry,
   updateAdminUser,
-  updateExpertStatus,
+  updateExpertProfile,
 } from '../api/applications';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
@@ -43,6 +43,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
+  const [savingExpert, setSavingExpert] = useState(false);
   const [adminApps, setAdminApps] = useState<AdminApplicationItem[]>([]);
   const [appSearch, setAppSearch] = useState('');
   const [appStatusFilter, setAppStatusFilter] = useState('');
@@ -90,11 +91,15 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
       } else if (tab === 'directories') {
         setDirectories(await fetchDirectories());
       } else {
-        const res = await fetchAuditLog({
-          role: auditRoleFilter || undefined,
-          action: auditActionFilter || undefined,
-          user_login: auditUserFilter || undefined,
-        });
+        const [res, registry] = await Promise.all([
+          fetchAuditLog({
+            role: auditRoleFilter || undefined,
+            action: auditActionFilter || undefined,
+            user_login: auditUserFilter || undefined,
+          }),
+          fetchExperts(),
+        ]);
+        setExperts(registry);
         setAuditItems(res.items);
         setChainValid(res.chain_valid);
       }
@@ -102,6 +107,42 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки раздела');
     }
   }, [tab, userSearch, roleFilter, appSearch, appStatusFilter, auditRoleFilter, auditActionFilter, auditUserFilter]);
+
+  const saveExpert = async (userId: number, changes: Parameters<typeof updateExpertProfile>[1]) => {
+    setSavingExpert(true);
+    setError(null);
+    try {
+      await updateExpertProfile(userId, changes);
+      await loadTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка обновления профиля эксперта');
+    } finally {
+      setSavingExpert(false);
+    }
+  };
+
+  const expertName = (id: number) => {
+    if (!id) return 'Без замещающего';
+    return experts.find((exp) => exp.user_id === id)?.full_name || 'Эксперт №' + id;
+  };
+
+  const expertAuditDetails = (item: AuditLogEntry) => {
+    const { status, previous_status, deputy_user_id, previous_deputy_user_id } = item.details;
+    if (item.action !== 'ADMIN_UPDATE_EXPERT' && item.action !== 'UPDATE_PROFILE') return null;
+    if (typeof status !== 'string') return null;
+    const changes = [expertName(Number(item.entity_id))];
+    if (typeof previous_status === 'string' && previous_status !== status) {
+      changes.push((EXPERT_STATUS_LABELS[previous_status] || previous_status) + ' → ' + (EXPERT_STATUS_LABELS[status] || status));
+    } else {
+      changes.push(EXPERT_STATUS_LABELS[status] || status);
+    }
+    if (typeof deputy_user_id === 'number') {
+      const current = expertName(deputy_user_id);
+      const previous = expertName(Number(previous_deputy_user_id));
+      changes.push('Замещающий: ' + (previous === current ? current : previous + ' → ' + current));
+    }
+    return <div className="muted-sm">{changes.join(' · ')}</div>;
+  };
 
   useEffect(() => {
     void loadTab();
@@ -328,9 +369,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.routes}
                     title="Маршруты"
-                    onChange={(e) =>
-                      void updateExpertStatus(exp.user_id, exp.status, exp.deputy_user_id, e.target.value).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, { routes: e.target.value })}
                   >
                     <option value="A">Маршрут А</option>
                     <option value="B">Маршрут Б</option>
@@ -340,18 +380,18 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.deputy_user_id ?? ''}
                     title="Замещающий эксперт"
-                    onChange={(e) =>
-                      void updateExpertStatus(
-                        exp.user_id,
-                        exp.status,
-                        e.target.value ? Number(e.target.value) : 0,
-                        exp.routes
-                      ).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, {
+                      deputy_user_id: e.target.value ? Number(e.target.value) : null,
+                    })}
                   >
                     <option value="">Без замещающего</option>
                     {experts
-                      .filter((other) => other.user_id !== exp.user_id)
+                      .filter((other) => other.user_id !== exp.user_id && (
+                        other.user_id === exp.deputy_user_id ||
+                        (other.is_active && other.status === 'available' && other.is_chair === exp.is_chair &&
+                          other.routes.split(',').some((route) => exp.routes.split(',').includes(route)))
+                      ))
                       .map((other) => (
                         <option key={other.user_id} value={other.user_id}>
                           Зам: {other.full_name}
@@ -362,9 +402,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.status}
                     title="Статус доступности"
-                    onChange={(e) =>
-                      void updateExpertStatus(exp.user_id, e.target.value, exp.deputy_user_id, exp.routes).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, { status: e.target.value })}
                   >
                     {Object.entries(EXPERT_STATUS_LABELS).map(([k, v]) => (
                       <option key={k} value={k}>{v}</option>
@@ -519,6 +558,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     <div className="table-row__title">
                       {item.action} · {item.entity_type} {item.entity_id ? `#${item.entity_id}` : ''}
                     </div>
+                    {expertAuditDetails(item)}
                     <div className="muted-sm">
                       {new Date(item.timestamp).toLocaleString('ru-RU')} · {item.user_login} ({item.user_role}) · Хеш: {item.entry_hash}
                     </div>

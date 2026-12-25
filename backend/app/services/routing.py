@@ -151,6 +151,17 @@ def _get_expert_workload_map(
     return {int(eid): int(cnt) for eid, cnt in rows}
 
 
+def can_substitute(profile: ExpertProfile, deputy: ExpertProfile, route: str | None = None) -> bool:
+    routes = {route} if route else set(profile.routes.split(","))
+    return (
+        deputy.user_id != profile.user_id
+        and deputy.user.is_active
+        and deputy.status == "available"
+        and deputy.user.role == profile.user.role
+        and bool(routes.intersection(deputy.routes.split(",")))
+    )
+
+
 def auto_select_commission(db: Session, app: Application) -> dict:
     route = determine_route(app.direction)
     author_user = db.get(User, app.author_id)
@@ -185,10 +196,10 @@ def auto_select_commission(db: Session, app: Application) -> dict:
 
         deputy = prof.deputy_user
         dep_prof = profile_by_user_id.get(deputy.id) if deputy else None
-        dep_available = dep_prof is not None and dep_prof.status == "available"
+        dep_available = dep_prof is not None and can_substitute(prof, dep_prof, route)
 
         if not conflict and prof.status == "available":
-            if primary_user.role == "expert" and deputy and deputy.role == "expert" and dep_available:
+            if primary_user.role == "expert" and deputy and dep_available:
                 dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
                 dep_load = workload_map.get(deputy.id, 0)
                 if (
@@ -234,7 +245,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         )
         notes.append(f"Исключен {primary_user.full_name}: {reason_prefix}")
 
-        if deputy and dep_available and deputy.role == primary_user.role:
+        if deputy and dep_available:
             dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
             if not dep_conflict and deputy.id not in selected_ids:
                 dep_load = workload_map.get(deputy.id, 0)

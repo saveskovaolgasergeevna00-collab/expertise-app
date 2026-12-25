@@ -32,6 +32,8 @@ from app.models.models import (
     User,
 )
 
+from app.services.routing import can_substitute
+
 router = APIRouter(tags=["admin"])
 
 VALID_ROLES = {"author", "secretary", "expert", "chair", "admin"}
@@ -232,8 +234,14 @@ def update_user(
             prof = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
             if not prof:
                 db.add(ExpertProfile(user_id=user.id, routes="A,B", is_chair=(payload.role == "chair")))
-            elif payload.role == "chair":
-                prof.is_chair = True
+            else:
+                prof.is_chair = payload.role == "chair"
+                if revoke_session:
+                    prof.deputy_user_id = None
+        if revoke_session:
+            db.query(ExpertProfile).filter(ExpertProfile.deputy_user_id == user_id).update(
+                {"deputy_user_id": None}
+            )
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
     if payload.position is not None:
@@ -427,6 +435,7 @@ def list_experts(
 ):
     profiles = db.scalars(
         select(ExpertProfile)
+        .where(ExpertProfile.user.has(User.role.in_(("expert", "chair"))))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
         .order_by(ExpertProfile.is_chair.desc(), ExpertProfile.id.asc())
     ).all()
@@ -449,7 +458,7 @@ def list_experts(
             "department": p.user.department,
             "is_active": p.user.is_active,
             "routes": p.routes,
-            "is_chair": p.is_chair,
+            "is_chair": p.user.role == "chair",
             "is_primary": p.is_primary,
             "status": p.status,
             "deputy_user_id": p.deputy_user_id,
@@ -468,19 +477,32 @@ def update_expert_profile(
     admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    profile = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user_id))
-    if not profile:
+    profile = db.scalar(
+        select(ExpertProfile).where(ExpertProfile.user_id == user_id).with_for_update()
+    )
+    if not profile or profile.user.role not in ("expert", "chair"):
         raise HTTPException(status_code=404, detail="Профиль эксперта не найден.")
+    previous_status = profile.status
+    previous_deputy = profile.deputy_user_id
     if payload.status is not None:
         if payload.status not in VALID_EXPERT_STATUSES:
             raise HTTPException(status_code=400, detail="Недопустимый статус эксперта.")
         profile.status = payload.status
     if payload.routes is not None:
+        if payload.routes not in ("A", "B", "A,B"):
+            raise HTTPException(status_code=400, detail="Укажите маршрут А, Б или оба маршрута.")
         profile.routes = payload.routes
-    if payload.deputy_user_id is not None:
+    if "deputy_user_id" in payload.model_fields_set:
         profile.deputy_user_id = payload.deputy_user_id or None
-    if payload.is_chair is not None:
-        profile.is_chair = payload.is_chair
+    if profile.deputy_user_id and (profile.deputy_user_id != previous_deputy or payload.routes is not None):
+        deputy = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == profile.deputy_user_id))
+        if not deputy or not can_substitute(profile, deputy):
+            raise HTTPException(
+                status_code=400,
+                detail="Выберите другого доступного эксперта с той же ролью и общим маршрутом.",
+            )
+    if payload.is_chair is not None and payload.is_chair != (profile.user.role == "chair"):
+        raise HTTPException(status_code=400, detail="Измените роль председателя в разделе пользователей.")
     if payload.is_primary is not None:
         profile.is_primary = payload.is_primary
 
@@ -491,7 +513,13 @@ def update_expert_profile(
         "ADMIN_UPDATE_EXPERT",
         "expert_profile",
         user_id,
-        {"status": profile.status, "route": profile.routes},
+        {
+            "previous_status": previous_status,
+            "status": profile.status,
+            "route": profile.routes,
+            "previous_deputy_user_id": previous_deputy or 0,
+            "deputy_user_id": profile.deputy_user_id or 0,
+        },
         ip,
     )
     db.commit()
