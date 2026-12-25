@@ -12,53 +12,42 @@ RULES = [
 def _tokenize(s: str) -> set[str]:
     return {w for w in re.findall(r"[а-яёa-z0-9]{4,}", s.lower())}
 
-def analyze_sensitive_fragments(text: str, examples: list[str] | None = None) -> dict:
+def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None = None) -> dict:
     examples = examples or []
-    # 1. Пробуем внешнюю/локальную Ollama с коротким таймаутом 4 сек (чтобы не вешать слабый сервер)
+    few_shot = ("\nПодтверждённые эталоны КВЭК:\n" + "\n".join(f"- {e}" for e in examples[-8:])) if examples else ""
+    system_prompt = (
+        "Ты встроенный ИИ-ассистент Комиссии по экспортному контролю (КВЭК) Университета «Сириус». "
+        "Помогай анализировать научные материалы по пунктам А–Ж (гостайна, ДСП, списки ФСТЭК, технологии двойного назначения, ИС). "
+        "Отвечай чётко и строго на русском языке." + few_shot
+    )
+    full_user = f"Контекст заявки:\n{app_context[:3500]}\n\nВопрос пользователя: {user_message}"
+
     try:
-        few_shot = ("\nЭталоны КВЭК:\n" + "\n".join(f"- {e}" for e in examples[-6:])) if examples else ""
-        prompt = (
-            "Ты помощник эксперта КВЭК Сириус. Проверь текст на гостайну, ДСП, списки ФСТЭК и ИС (пункты А–Ж). "
-            "Ответь в 3 коротких пунктах на русском." + few_shot + "\nТекст:\n" + text[:2500]
-        )
         req = urllib.request.Request(
-            f"{AI_BASE_URL}/chat/completions",
-            data=json.dumps({"model": AI_MODEL, "messages": [{"role": "user", "content": prompt}], "temperature": 0.2}).encode("utf-8"),
+            f"{AI_BASE_URL}/v1/chat/completions",
+            data=json.dumps({
+                "model": AI_MODEL,
+                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": full_user}],
+                "temperature": 0.25,
+            }).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=4) as r:
+        with urllib.request.urlopen(req, timeout=60) as r:
             ans = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"]
-            return {"provider": f"Локальная LLM ({AI_MODEL}, эталонов: {len(examples)})", "summary": ans}
+            return {"provider": f"🟢 Локальная нейросеть {AI_MODEL}", "reply": ans, "is_real_llm": True}
     except Exception:
-        pass
+        low = (app_context + " " + user_message).lower()
+        findings = [f"• {lbl}: найдены маркеры ({', '.join(m)})." for lbl, w in RULES if (m := [x for x in w if x in low])]
+        t_words = _tokenize(app_context + " " + user_message)
+        for ex in examples:
+            if len(t_words & _tokenize(ex)) >= 2:
+                findings.append(f"• Эталон КВЭК: {ex}")
+        if not findings:
+            findings.append("• Явных маркеров гостайны, списков ФСТЭК и ИС не найдено (пункты А, Б).")
+        findings.append("\n(Сервер Ollama не запущен на ПК, сработал встроенный офлайн-анализатор).")
+        return {"provider": "🟡 Встроенный офлайн-движок", "reply": "\n".join(findings), "is_real_llm": False}
 
-    # 2. Лёгкий встроенный гибридный ИИ-анализатор (0 МБ доп. ОЗУ, работает на любом дешевом VPS)
-    low = text.lower()
-    findings = []
-    for label, words in RULES:
-        matched = [w for w in words if w in low]
-        if matched:
-            findings.append(f"• {label}: обнаружены маркеры ({', '.join(matched)}).")
-
-    # Поиск похожих дообученных эталонов КВЭК по пересечению ключевых термов
-    t_words = _tokenize(text)
-    sim_hits = []
-    for ex in examples:
-        ex_words = _tokenize(ex)
-        common = t_words & ex_words
-        if len(common) >= 2:
-            sim_hits.append((len(common), ex))
-    sim_hits.sort(reverse=True)
-    for _, ex in sim_hits[:2]:
-        findings.append(f"• Совпадение с дообученным эталоном КВЭК: {ex}")
-
-    if not findings:
-        findings.append("• Пункты А, Б: стоп-маркеров гостайны, списков ФСТЭК и незащищённой ИС не выявлено.")
-    if examples and not sim_hits:
-        findings.append(f"• База дообучения активна (учтено эталонов КВЭК: {len(examples)}).")
-
-    return {
-        "provider": f"Встроенный гибридный ИИ КВЭК (Light-режим, эталонов: {len(examples)})",
-        "summary": "\n".join(findings),
-    }
+def analyze_sensitive_fragments(text: str, examples: list[str] | None = None) -> dict:
+    res = chat_with_ai(text, "Проведи экспресс-проверку материала по пунктам А–Ж.", examples)
+    return {"provider": res["provider"], "summary": res["reply"]}

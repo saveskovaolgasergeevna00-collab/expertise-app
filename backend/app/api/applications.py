@@ -1337,7 +1337,7 @@ def delete_application_file(
 
 
 from app.models.models import AiTrainingExample
-from app.services.ai_adapter import analyze_sensitive_fragments
+from app.services.ai_adapter import analyze_sensitive_fragments, chat_with_ai
 
 
 class AiTrainPayload(BaseModel):
@@ -1364,7 +1364,7 @@ def run_ai_check(
     sample_text = "\n".join(parts)
 
     examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
-    result = analyze_sensitive_fragments(sample_text, examples)
+    result = analyze_sensitive_fragments, chat_with_ai(sample_text, examples)
 
     ip = request.client.host if request.client else ""
     log_audit(db, current_user, "AI_RISK_CHECK", "application", app_obj.id, {"provider": result["provider"]}, ip)
@@ -1390,3 +1390,21 @@ def train_ai_on_case(
     db.commit()
     total = db.scalar(select(func.count(AiTrainingExample.id))) or 0
     return {"status": "ok", "total_examples": total}
+
+
+class AiChatPayload(BaseModel):
+    message: str
+
+@router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
+def run_ai_chat(app_id: int, payload: AiChatPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    if current_user.role == "admin":
+        raise HTTPException(status_code=403, detail="Администратор не имеет доступа к материалам.")
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:3000] for f in app_obj.files if getattr(f, "extracted_text", None)]
+    examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
+    res = chat_with_ai("\n".join(parts), payload.message.strip(), examples)
+    log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"provider": res["provider"]}, request.client.host if request.client else "")
+    db.commit()
+    return res

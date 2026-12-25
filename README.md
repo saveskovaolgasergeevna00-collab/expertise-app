@@ -61,7 +61,7 @@ winget install --id Git.Git -e --source winget; winget install --id OpenJS.NodeJ
 
 **Шаг 2. Скачивание, сборка и запуск** (в обычном **PowerShell**):
 ```powershell
-git clone https://github.com
+git clone -b dev --single-branch https://github.com
 cd expertise-app
 Copy-Item .env.example .env
 cd frontend; npm install --no-audit --no-fund; npm run build; cd ..
@@ -81,7 +81,7 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone https://github.com
+git clone -b dev --single-branch https://github.com
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -101,7 +101,7 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone https://github.com
+git clone -b dev --single-branch https://github.com
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -121,7 +121,7 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone https://github.com
+git clone -b dev --single-branch https://github.com
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -141,7 +141,7 @@ brew install git node && brew install --cask docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone https://github.com
+git clone -b dev --single-branch https://github.com
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -160,14 +160,14 @@ open "http://localhost:3000"
 ### 1. Клонирование репозитория
 
 ```bash
-git clone https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
 cd expertise-app
 ```
 
 Если нужный код находится в ветке `feat/mvp-complete`, переключитесь на неё:
 
 ```bash
-git checkout feat/mvp-complete
+git checkout dev
 ```
 
 ### 2. Настройка переменных окружения
@@ -369,3 +369,15 @@ npm audit --omit=dev
 
 Подробное описание эндпоинтов: [docs/api-contract.md](docs/api-contract.md).
 Чек-лист QA: [docs/test-cases/qa_checklist.md](docs/test-cases/qa_checklist.md).
+
+
+## Локальный ИИ-ассистент КВЭК (в ветке `dev`)
+
+В ветку `dev` интегрирован сворачиваемый **ИИ-чат КВЭК** (в правом нижнем углу экрана, недоступен Администратору по 152-ФЗ) с поддержкой дообучения на обезличенных эталонах КВЭК:
+1. **Без установки нейросети (из коробки):** работает встроенный гибридный локальный анализатор без дополнительной нагрузки на ОЗУ (подходит для слабых серверов).
+2. **С локальной LLM (`Ollama`, рекомендуется на ПК):**
+   ```bash
+   ollama pull qwen2.5:1.5b
+   OLLAMA_HOST=0.0.0.0 ollama serve
+   ```
+   При запущенном сервере Ollama чат автоматически подключается к модели `qwen2.5:1.5b` на хосте (`host.docker.internal:11434`).

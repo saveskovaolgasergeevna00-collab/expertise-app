@@ -1,43 +1,48 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchApplications } from '../api/applications';
 import { ApplicationSummary, UserInfo } from '../types/domain';
+
+interface ChatMsg { role: 'user' | 'ai'; text: string; badge?: string; }
 
 export function AiRightDrawer({ user }: { user: UserInfo }) {
   if (user.role === 'admin') return null;
 
-  const [open, setOpen] = useState(true);
+  const [open, setOpen] = useState(false);
   const [apps, setApps] = useState<ApplicationSummary[]>([]);
   const [selectedId, setSelectedId] = useState<number | ''>('');
+  const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
-  const [output, setOutput] = useState<string>('Выберите заявку выше и нажмите «Проверить риски».');
+  const [messages, setMessages] = useState<ChatMsg[]>([
+    { role: 'ai', text: 'Привет! Выберите заявку вверху чата и задайте любой вопрос по статье или нажмите быструю проверку.' },
+  ]);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
-    fetchApplications()
-      .then((list) => {
-        setApps(list);
-        if (list.length > 0) setSelectedId(list[0].id);
-      })
-      .catch(() => {});
+    fetchApplications().then((list) => { setApps(list); if (list.length > 0) setSelectedId(list[0].id); }).catch(() => {});
   }, []);
 
-  const getCsrf = () =>
-    document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+  useEffect(() => { bottomRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages, open]);
 
-  const handleCheck = async () => {
-    if (!selectedId) return;
+  const getCsrf = () => document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+
+  const sendMessage = async (promptText: string) => {
+    const clean = promptText.trim();
+    if (!clean || !selectedId || loading) return;
+    setMessages((prev) => [...prev, { role: 'user', text: clean }]);
+    setInput('');
     setLoading(true);
-    setOutput('⏳ Локальный ИИ анализирует материалы заявки...');
     try {
-      const res = await fetch(`/api/applications/${selectedId}/ai-check`, {
+      const res = await fetch(`/api/applications/${selectedId}/ai-chat`, {
         method: 'POST',
         credentials: 'include',
-        headers: { 'X-CSRF-Token': getCsrf() },
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
+        body: JSON.stringify({ message: clean }),
       });
       if (!res.ok) throw new Error();
       const data = await res.json();
-      setOutput(`[${data.provider}]\n\n${data.summary}`);
+      setMessages((prev) => [...prev, { role: 'ai', text: data.reply, badge: data.provider }]);
     } catch {
-      setOutput('Ошибка при обращении к локальному ИИ.');
+      setMessages((prev) => [...prev, { role: 'ai', text: 'Ошибка ответа ИИ. Проверьте, запущен ли сервер.' }]);
     } finally {
       setLoading(false);
     }
@@ -45,138 +50,60 @@ export function AiRightDrawer({ user }: { user: UserInfo }) {
 
   const handleTrain = async () => {
     if (!selectedId) return;
-    const note = window.prompt(
-      'Введите обезличенный вывод для дообучения ИИ (без ФИО и гостайны):',
-      'Материал не содержит закрытых параметров — пункты А, Б'
-    );
+    const note = window.prompt('Обезличенный вывод для дообучения ИИ (без ФИО и гостайны):', 'Статья без закрытых параметров — пункты А, Б');
     if (!note) return;
-    try {
-      const res = await fetch(`/api/applications/${selectedId}/ai-train`, {
-        method: 'POST',
-        credentials: 'include',
-        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
-        body: JSON.stringify({ pattern_note: note }),
-      });
-      if (!res.ok) throw new Error();
-      const data = await res.json();
-      setOutput(`✅ Эталон добавлен в базу знаний ИИ! Всего примеров: ${data.total_examples}`);
-    } catch {
-      setOutput('Не удалось сохранить эталон (проверьте права роли).');
+    const res = await fetch(`/api/applications/${selectedId}/ai-train`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': getCsrf() },
+      body: JSON.stringify({ pattern_note: note }),
+    });
+    if (res.ok) {
+      const d = await res.json();
+      setMessages((prev) => [...prev, { role: 'ai', text: `🎓 Эталон сохранён в базу ИИ! Всего примеров: ${d.total_examples}.` }]);
     }
   };
 
   if (!open) {
     return (
-      <button
-        type="button"
-        onClick={() => setOpen(true)}
-        style={{
-          position: 'fixed',
-          right: 20,
-          bottom: 20,
-          zIndex: 999,
-          background: '#00b4d8',
-          color: '#fff',
-          border: 'none',
-          borderRadius: 999,
-          padding: '12px 18px',
-          fontWeight: 700,
-          boxShadow: '0 8px 24px rgba(0,180,216,0.35)',
-          cursor: 'pointer',
-        }}
-      >
-        🤖 ИИ-ассистент КВЭК
+      <button type="button" onClick={() => setOpen(true)} style={{ position: 'fixed', right: 20, bottom: 20, zIndex: 1000, background: 'linear-gradient(135deg, #0096c7, #00b4d8)', color: '#fff', border: 'none', borderRadius: 999, padding: '12px 20px', fontSize: 14, fontWeight: 700, boxShadow: '0 8px 24px rgba(0,150,199,0.35)', cursor: 'pointer' }}>
+        🤖 ИИ-чат КВЭК
       </button>
     );
   }
 
   return (
-    <aside
-      style={{
-        position: 'fixed',
-        right: 16,
-        top: 76,
-        bottom: 16,
-        width: 340,
-        maxWidth: '92vw',
-        background: '#ffffff',
-        border: '1px solid #bae6fd',
-        borderRadius: 14,
-        boxShadow: '0 12px 32px rgba(15, 23, 42, 0.12)',
-        zIndex: 999,
-        display: 'flex',
-        flexDirection: 'column',
-        padding: 16,
-        gap: 12,
-      }}
-    >
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong style={{ fontSize: 15, color: '#0f172a' }}>🤖 ИИ-помощник КВЭК</strong>
-        <button
-          type="button"
-          onClick={() => setOpen(false)}
-          style={{ background: 'none', border: 'none', fontSize: 18, cursor: 'pointer', color: '#64748b' }}
-          title="Свернуть панель"
-        >
-          ✕
-        </button>
+    <aside style={{ position: 'fixed', right: 18, bottom: 18, width: 370, maxWidth: '94vw', height: 520, maxHeight: '82vh', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 16, boxShadow: '0 18px 44px rgba(15,23,42,0.18)', zIndex: 1000, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+      <div style={{ background: '#0f172a', color: '#fff', padding: '11px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div><div style={{ fontWeight: 700, fontSize: 14 }}>🤖 ИИ-ассистент КВЭК</div><div style={{ fontSize: 11, color: '#94a3b8' }}>Локальная модель · 152-ФЗ</div></div>
+        <button type="button" onClick={() => setOpen(false)} style={{ background: 'rgba(255,255,255,0.15)', color: '#fff', border: 'none', borderRadius: 8, padding: '4px 10px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>— Свернуть</button>
       </div>
-
-      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-        <label style={{ fontSize: 12, fontWeight: 600, color: '#475569' }}>Заявка для проверки:</label>
-        <select
-          className="input"
-          value={selectedId}
-          onChange={(e) => setSelectedId(Number(e.target.value))}
-          style={{ fontSize: 13 }}
-        >
-          {apps.length === 0 && <option value="">Нет доступных заявок</option>}
-          {apps.map((a) => (
-            <option key={a.id} value={a.id}>
-              {a.reg_number || `#${a.id}`} — {a.title.slice(0, 42)}
-            </option>
-          ))}
+      <div style={{ padding: '9px 12px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
+        <select className="input" value={selectedId} onChange={(e) => setSelectedId(Number(e.target.value))} style={{ fontSize: 12.5, padding: '6px 8px' }}>
+          {apps.map((a) => (<option key={a.id} value={a.id}>{a.reg_number || `#${a.id}`} · {a.title.slice(0, 42)}</option>))}
         </select>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 7 }}>
+          <button type="button" disabled={!selectedId || loading} onClick={() => void sendMessage('Проведи проверку материала по пунктам А–Ж.')} style={{ fontSize: 11.5, padding: '4px 8px', borderRadius: 12, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0369a1', fontWeight: 600, cursor: 'pointer' }}>✨ Проверить А–Ж</button>
+          <button type="button" disabled={!selectedId || loading} onClick={() => void sendMessage('Есть ли признаки двойного назначения или гостайны?')} style={{ fontSize: 11.5, padding: '4px 8px', borderRadius: 12, border: '1px solid #e2e8f0', background: '#fff', color: '#334155', fontWeight: 600, cursor: 'pointer' }}>🔍 Риски ФСТЭК</button>
+          {(user.role === 'expert' || user.role === 'chair' || user.role === 'secretary') && (
+            <button type="button" disabled={!selectedId || loading} onClick={() => void handleTrain()} style={{ fontSize: 11.5, padding: '4px 8px', borderRadius: 12, border: '1px solid #bbf7d0', background: '#dcfce7', color: '#166534', fontWeight: 600, cursor: 'pointer' }}>🎓 Дообучить</button>
+          )}
+        </div>
       </div>
-
-      <div style={{ display: 'flex', gap: 8 }}>
-        <button
-          type="button"
-          className="btn btn--primary btn--sm"
-          disabled={!selectedId || loading}
-          onClick={() => void handleCheck()}
-          style={{ flex: 1 }}
-        >
-          Проверить риски
-        </button>
-        {(user.role === 'expert' || user.role === 'chair' || user.role === 'secretary') && (
-          <button
-            type="button"
-            className="btn btn--secondary btn--sm"
-            disabled={!selectedId || loading}
-            onClick={() => void handleTrain()}
-          >
-            🎓 Дообучить
-          </button>
-        )}
+      <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 9 }}>
+        {messages.map((m, i) => (
+          <div key={i} style={{ alignSelf: m.role === 'user' ? 'flex-end' : 'flex-start', maxWidth: '88%', background: m.role === 'user' ? '#0096c7' : '#f1f5f9', color: m.role === 'user' ? '#fff' : '#0f172a', padding: '8px 12px', borderRadius: 14, fontSize: 13, lineHeight: 1.45, whiteSpace: 'pre-wrap' }}>
+            {m.badge && <div style={{ fontSize: 10.5, fontWeight: 700, opacity: 0.75, marginBottom: 3 }}>{m.badge}</div>}
+            {m.text}
+          </div>
+        ))}
+        {loading && <div style={{ fontSize: 12.5, color: '#64748b', fontStyle: 'italic' }}>⏳ Нейросеть отвечает...</div>}
+        <div ref={bottomRef} />
       </div>
-
-      <div
-        style={{
-          flex: 1,
-          overflowY: 'auto',
-          background: '#f8fafc',
-          border: '1px solid #e2e8f0',
-          borderRadius: 10,
-          padding: 12,
-          fontSize: 13,
-          lineHeight: 1.5,
-          whiteSpace: 'pre-wrap',
-          color: '#1e293b',
-        }}
-      >
-        {output}
-      </div>
+      <form onSubmit={(e) => { e.preventDefault(); void sendMessage(input); }} style={{ padding: 9, borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: 6 }}>
+        <input type="text" className="input" placeholder="Спросите ИИ по заявке..." value={input} onChange={(e) => setInput(e.target.value)} disabled={!selectedId || loading} style={{ flex: 1, fontSize: 13, padding: '6px 10px' }} />
+        <button type="submit" className="btn btn--primary btn--sm" disabled={!selectedId || loading || !input.trim()}>➤</button>
+      </form>
     </aside>
   );
 }
