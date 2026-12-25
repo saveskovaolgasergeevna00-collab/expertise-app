@@ -1623,7 +1623,7 @@ def api_ai_context(app_id: int, request: Request, response: Response, current_us
         files_out.append({
             "id": f.id,
             "file_kind": f.file_kind,
-            "original_name": f.original_name,
+            "original_name": f.original_filename,
             "text": getattr(f, "extracted_text", "") or "",
         })
     response.headers["Cache-Control"] = "no-store"
