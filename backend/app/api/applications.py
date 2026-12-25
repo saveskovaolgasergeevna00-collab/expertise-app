@@ -28,6 +28,8 @@ from app.services.docs_gen import (
     generate_author_reference_pdf,
     generate_conclusion_docx,
     generate_conclusion_pdf,
+    requires_extra_review,
+    review_decision,
 )
 from app.services.files import (
     build_meaningful_filename,
@@ -109,7 +111,7 @@ class CommissionSetRequest(BaseModel):
 class ReviewSubmitRequest(BaseModel):
     checkboxes: list[str]
     motivated_opinion: str = ""
-    decision: str = "approve"
+    decision: str | None = None
 
 
 def _csv_safe(value: str) -> str:
@@ -1091,6 +1093,24 @@ def update_application_direction(
     return _serialize_application_detail(db, app)
 
 
+def _update_review_status(db: Session, app: Application) -> None:
+    db.flush()
+    assignments = db.scalars(
+        select(CommissionAssignment).where(CommissionAssignment.application_id == app.id)
+    ).all()
+    active_ids = [a.expert_id for a in assignments]
+    reviews = db.scalars(
+        select(ExpertReview).where(
+            ExpertReview.application_id == app.id,
+            ExpertReview.expert_id.in_(active_ids),
+        )
+    ).all()
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
+        app.status = "in_review"
+    else:
+        app.status = "extra_review" if requires_extra_review(reviews) else "reviews_collected"
+
+
 @router.post("/{app_id}/auto-route", dependencies=[Depends(verify_csrf)])
 def auto_route_application(
     app_id: int,
@@ -1099,7 +1119,7 @@ def auto_route_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("accepted", "in_review", "extra_review"):
@@ -1126,8 +1146,6 @@ def auto_route_application(
             )
         app.route = selection["route"]
         app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(date.today(), 7)
-        app.status = "in_review"
-
         new_member_ids = [m["expert_id"] for m in selection["members"]]
         db.query(CommissionAssignment).filter(CommissionAssignment.application_id == app.id).delete()
         db.query(ExpertReview).filter(
@@ -1144,6 +1162,7 @@ def auto_route_application(
                     assignment_reason=m["assignment_reason"],
                 )
             )
+        _update_review_status(db, app)
         ip = resolve_client_ip(request)
         log_audit(
             db,
@@ -1170,7 +1189,7 @@ def set_commission(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("accepted", "in_review", "extra_review"):
@@ -1227,8 +1246,8 @@ def set_commission(
         app.route = determine_route(app.direction)
     if payload.review_deadline:
         app.review_deadline = payload.review_deadline
-    if payload.start_review and app.status == "accepted":
-        app.status = "in_review"
+    if payload.start_review or app.status != "accepted":
+        _update_review_status(db, app)
 
     ip = resolve_client_ip(request)
     log_audit(
@@ -1252,7 +1271,7 @@ def submit_expert_review(
     current_user: User = Depends(require_roles("expert", "chair")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
@@ -1279,9 +1298,20 @@ def submit_expert_review(
             detail="Внесение или изменение экспертного мнения недоступно на текущей стадии заявки.",
         )
 
-    codes = [c.strip().upper() for c in payload.checkboxes if c.strip().upper() in CHECKBOX_FORMULATIONS]
-    if not codes:
-        raise HTTPException(status_code=400, detail="Выберите хотя бы один пункт А–Ж.")
+    codes = list(dict.fromkeys(c.strip().upper() for c in payload.checkboxes))
+    if not codes or any(c not in CHECKBOX_FORMULATIONS for c in codes):
+        raise HTTPException(status_code=400, detail="Выберите пункты из перечня А–Ж.")
+    if (
+        {"А", "В"} <= set(codes)
+        or ("Б" in codes and ("Г" in codes or "Д" in codes))
+        or len({"В", "Д", "Ж"}.intersection(codes)) > 1
+    ):
+        raise HTTPException(status_code=400, detail="Выбраны взаимоисключающие формулировки.")
+    if not payload.motivated_opinion.strip():
+        raise HTTPException(status_code=400, detail="Укажите мотивированное мнение эксперта.")
+    decision = review_decision(codes)
+    if payload.decision is not None and payload.decision != decision:
+        raise HTTPException(status_code=400, detail="Решение должно соответствовать выбранным формулировкам.")
 
     review = db.scalar(
         select(ExpertReview).where(
@@ -1293,7 +1323,7 @@ def submit_expert_review(
     if review:
         review.checkboxes_json = json.dumps(codes, ensure_ascii=False)
         review.motivated_opinion = payload.motivated_opinion.strip()
-        review.decision = payload.decision
+        review.decision = decision
         review.signed_at = now
     else:
         review = ExpertReview(
@@ -1301,33 +1331,11 @@ def submit_expert_review(
             expert_id=current_user.id,
             checkboxes_json=json.dumps(codes, ensure_ascii=False),
             motivated_opinion=payload.motivated_opinion.strip(),
-            decision=payload.decision,
+            decision=decision,
             signed_at=now,
         )
         db.add(review)
-    db.flush()
-
-    active_ids = db.scalars(
-        select(CommissionAssignment.expert_id).where(CommissionAssignment.application_id == app.id)
-    ).all()
-    all_reviews = (
-        db.scalars(
-            select(ExpertReview).where(
-                ExpertReview.application_id == app.id,
-                ExpertReview.expert_id.in_(active_ids),
-            )
-        ).all()
-        if active_ids
-        else []
-    )
-
-    if len(all_reviews) >= max(3, len(active_ids)):
-        all_codes = {
-            c
-            for r in all_reviews
-            for c in json.loads(r.checkboxes_json or "[]")
-        }
-        app.status = "extra_review" if "Д" in all_codes else "reviews_collected"
+    _update_review_status(db, app)
 
     ip = resolve_client_ip(request)
     log_audit(
@@ -1336,7 +1344,7 @@ def submit_expert_review(
         "SUBMIT_EXPERT_REVIEW",
         "application",
         app.id,
-        {"checkboxes": codes, "decision": payload.decision},
+        {"checkboxes": codes, "decision": decision},
         ip,
     )
     db.commit()
@@ -1350,7 +1358,7 @@ def generate_conclusion(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("reviews_collected", "extra_review"):
@@ -1379,13 +1387,6 @@ def generate_conclusion(
         raise HTTPException(
             status_code=400,
             detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
-        )
-
-    has_dissent = any(r.decision == "reject" for r in reviews)
-    if has_dissent and app.status == "reviews_collected":
-        raise HTTPException(
-            status_code=400,
-            detail="Мнения экспертов разделились (нет единогласия 3/3): заключение не передаётся Председателю. Назначьте допэкспертизу или верните заявку на доработку через секретаря.",
         )
 
     decision, text = assemble_conclusion_text(app, reviews)

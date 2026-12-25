@@ -68,6 +68,24 @@ def _ensure_cyrillic_fonts() -> tuple[str, str]:
     return "Helvetica", "Helvetica-Bold"
 
 
+def review_decision(codes: list[str]) -> str:
+    if "В" in codes:
+        return "reject"
+    if "Д" in codes:
+        return "extra_review"
+    if "Ж" in codes:
+        return "return_to_author"
+    return "approve"
+
+
+def requires_extra_review(reviews: list[ExpertReview]) -> bool:
+    decisions = {review.decision for review in reviews}
+    if len(decisions) > 1 or "extra_review" in decisions:
+        return True
+    codes = {code for review in reviews for code in json.loads(review.checkboxes_json or "[]")}
+    return "Д" in codes or {"А", "В"} <= codes or {"Б", "Г"} <= codes
+
+
 def assemble_conclusion_text(
     app: Application, reviews: list[ExpertReview]
 ) -> tuple[str, str]:
@@ -83,22 +101,23 @@ def assemble_conclusion_text(
             opinions.append(rev.motivated_opinion.strip())
 
     ordered_codes = [c for c in ["А", "Б", "В", "Г", "Д", "Е", "Ж"] if c in codes]
-    if not ordered_codes:
-        ordered_codes = ["А", "Б"]
+    needs_extra = requires_extra_review(reviews)
+    if needs_extra:
+        ordered_codes = ["Д"]
 
     formulations = [CHECKBOX_FORMULATIONS[c] for c in ordered_codes if c in CHECKBOX_FORMULATIONS]
 
-    if "В" in codes:
-        decision = "rejected"
-        summary = (
-            f"Материалы «{app.title}» НЕ МОГУТ БЫТЬ ОПУБЛИКОВАНЫ открыто в связи с наличием "
-            "сведений ограниченного доступа (государственной, служебной или коммерческой тайны)."
-        )
-    elif "Д" in codes:
+    if needs_extra:
         decision = "extra_review"
         summary = (
             f"По материалам «{app.title}» требуется проведение дополнительной экспертизы "
             "во внешней организации или во ФСТЭК России."
+        )
+    elif "В" in codes:
+        decision = "rejected"
+        summary = (
+            f"Материалы «{app.title}» НЕ МОГУТ БЫТЬ ОПУБЛИКОВАНЫ открыто в связи с наличием "
+            "сведений ограниченного доступа (государственной, служебной или коммерческой тайны)."
         )
     elif "Ж" in codes:
         decision = "returned"

@@ -151,7 +151,10 @@ export function ApplicationDetailModal({
   // Expert controls
   const [checkboxes, setCheckboxes] = useState<string[]>(['А', 'Б']);
   const [motivatedOpinion, setMotivatedOpinion] = useState('');
-  const [decision, setDecision] = useState('approve');
+  const decision = checkboxes.includes('В') ? 'reject'
+    : checkboxes.includes('Д') ? 'extra_review'
+    : checkboxes.includes('Ж') ? 'return_to_author'
+    : 'approve';
 
   // Author re-upload
   const [extraFile, setExtraFile] = useState<File | null>(null);
@@ -174,11 +177,9 @@ export function ApplicationDetailModal({
       if (myRev) {
         setCheckboxes(myRev.checkboxes);
         setMotivatedOpinion(myRev.motivated_opinion);
-        setDecision(myRev.decision);
       } else {
         setCheckboxes(['А', 'Б']);
         setMotivatedOpinion('');
-        setDecision('approve');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки карточки');
@@ -287,24 +288,30 @@ export function ApplicationDetailModal({
   };
 
   const toggleCheckbox = (code: string) => {
-    setCheckboxes((prev) => {
-      const exists = prev.includes(code);
-      let next = exists ? prev.filter((c) => c !== code) : [...prev, code];
+    if (checkboxes.includes(code)) {
+      setCheckboxes(checkboxes.filter((item) => item !== code));
+      return;
+    }
+    const excluded: Record<string, string[]> = {
+      А: ['В'],
+      Б: ['Г', 'Д'],
+      В: ['А', 'Д', 'Ж'],
+      Г: ['Б'],
+      Д: ['Б', 'В', 'Ж'],
+      Ж: ['В', 'Д'],
+    };
+    setCheckboxes([...checkboxes.filter((item) => !excluded[code]?.includes(item)), code]);
+  };
 
-      // Взаимоисключающие формулировки по ТЗ
-      if (!exists) {
-        if (code === 'А') next = next.filter((c) => c !== 'В');
-        if (code === 'В') {
-          next = next.filter((c) => c !== 'А');
-          setDecision('reject');
-        }
-        if (code === 'Б') next = next.filter((c) => c !== 'Г' && c !== 'Д');
-        if (code === 'Г' || code === 'Д') next = next.filter((c) => c !== 'Б');
-        if (code === 'Д') setDecision('extra_review');
-        if (code === 'Ж') setDecision('return_to_author');
-      }
-      return next;
-    });
+  const changeDecision = (value: string) => {
+    const codes: Record<string, string> = { reject: 'В', extra_review: 'Д', return_to_author: 'Ж' };
+    const code = codes[value];
+    if (code) {
+      toggleCheckbox(code);
+      return;
+    }
+    const remaining = checkboxes.filter((item) => !['В', 'Д', 'Ж'].includes(item));
+    setCheckboxes(remaining.length ? remaining : ['А', 'Б']);
   };
 
   const isOwnApplication = app?.author_id === user.id;
@@ -1030,7 +1037,7 @@ export function ApplicationDetailModal({
                 </div>
 
                 <div className="field" style={{ marginTop: '0.75rem' }}>
-                  <label className="field-label">Мотивированное мнение эксперта</label>
+                  <label className="field-label">Мотивированное мнение эксперта *</label>
                   <textarea
                     className="input"
                     rows={3}
@@ -1044,7 +1051,7 @@ export function ApplicationDetailModal({
                   <select
                     className="input"
                     value={decision}
-                    onChange={(e) => setDecision(e.target.value)}
+                    onChange={(e) => changeDecision(e.target.value)}
                   >
                     <option value="approve">Одобрить публикацию</option>
                     <option value="extra_review">Направить на доп. экспертизу</option>
@@ -1054,7 +1061,7 @@ export function ApplicationDetailModal({
                   <button
                     type="button"
                     className="btn btn--primary"
-                    disabled={busy}
+                    disabled={busy || !checkboxes.length || !motivatedOpinion.trim()}
                     onClick={async () => {
                       setBusy(true);
                       setError(null);
