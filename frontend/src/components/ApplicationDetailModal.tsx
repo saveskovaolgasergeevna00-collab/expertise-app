@@ -79,6 +79,13 @@ function getStageIndex(status: ApplicationStatus): number {
   }
 }
 
+const runAiRiskCheck = async (appId: number) => {
+  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+  const res = await fetch(`/api/applications/${appId}/ai-check`, { method: 'POST', credentials: 'include', headers: { 'X-CSRF-Token': csrf } });
+  if (!res.ok) throw new Error('Ошибка ИИ-анализа');
+  return res.json();
+};
+
 export function ApplicationDetailModal({
   applicationId,
   user,
@@ -950,6 +957,26 @@ export function ApplicationDetailModal({
           </div>
         )}
       </div>
-    </div>
+    
+        <div style={{ margin: '12px 0', padding: '12px', background: '#f0f9ff', borderRadius: '8px', border: '1px solid #bae6fd' }}>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={async (e) => {
+              const box = e.currentTarget.nextElementSibling as HTMLElement;
+              box.textContent = '⏳ Локальная нейросеть анализирует материал...';
+              try {
+                const data = await runAiRiskCheck(application.id);
+                box.textContent = `[${data.provider}]\n${data.summary}`;
+              } catch {
+                box.textContent = 'Не удалось выполнить ИИ-проверку.';
+              }
+            }}
+          >
+            🤖 ИИ-подсветка рисков (Локальная модель)
+          </button>
+          <pre style={{ whiteSpace: 'pre-wrap', marginTop: '8px', fontSize: '13px', fontFamily: 'inherit' }} />
+        </div>
+</div>
   );
 }

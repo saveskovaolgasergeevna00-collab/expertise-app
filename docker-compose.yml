@@ -15,6 +15,8 @@ services:
       retries: 10
 
   backend:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     build:
       context: ./backend
       dockerfile: Dockerfile
@@ -47,6 +49,8 @@ services:
     restart: unless-stopped
     depends_on:
       backend:
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
         condition: service_healthy
     ports:
       - "3000:8080"
