@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import settings
@@ -985,18 +986,30 @@ def accept_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status != "pending":
         raise HTTPException(status_code=400, detail="Принять можно только заявку со статусом «На проверке».")
 
-    if not app.reg_number:
-        app.reg_number = f"ЭК-{date.today().year}-{app.id:04d}"
     app.accepted_at = datetime.now(timezone.utc)
     app.status = "accepted"
     if not app.review_deadline:
         app.review_deadline = add_working_days(date.today(), 7)
+
+    if not app.reg_number:
+        year = date.today().year
+        number = app.id
+        while True:
+            candidate = f"ЭК-{year}-{number:04d}"
+            try:
+                with db.begin_nested():
+                    app.reg_number = candidate
+                break
+            except IntegrityError:
+                if not db.scalar(select(Application.id).where(Application.reg_number == candidate)):
+                    raise
+                number += 1
 
     ip = resolve_client_ip(request)
     log_audit(db, current_user, "ACCEPT_APPLICATION", "application", app.id, {"reg_number": app.reg_number}, ip)
