@@ -214,3 +214,12 @@ class AuditLog(Base):
     ip_address: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     prev_hash: Mapped[str] = mapped_column(String(64), default="", nullable=False)
     entry_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+
+
+class AiTrainingExample(Base):
+    __tablename__ = "ai_training_examples"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    direction: Mapped[str] = mapped_column(String(255), default="Общее", nullable=False)
+    pattern_note: Mapped[str] = mapped_column(Text, nullable=False)
+    created_by: Mapped[str] = mapped_column(String(255), nullable=False)

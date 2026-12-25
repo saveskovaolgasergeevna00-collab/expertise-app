@@ -1292,3 +1292,59 @@ def delete_application_file(
     log_audit(db, current_user, "DELETE_FILE", "application", app.id, {"file_id": file_id, "filename": fname}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+from app.models.models import AiTrainingExample
+from app.services.ai_adapter import analyze_sensitive_fragments
+
+
+class AiTrainPayload(BaseModel):
+    pattern_note: str
+
+
+@router.post("/{app_id}/ai-check", dependencies=[Depends(verify_csrf)])
+def run_ai_check(
+    app_id: int,
+    request: Request,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    if current_user.role == "admin":
+        raise HTTPException(status_code=403, detail="Администратор не имеет доступа к материалам.")
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+
+    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."]
+    for f in app_obj.files:
+        if getattr(f, "extracted_text", None):
+            parts.append(f.extracted_text[:3000])
+    sample_text = "\n".join(parts)
+
+    examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
+    result = analyze_sensitive_fragments(sample_text, examples)
+
+    ip = request.client.host if request.client else ""
+    log_audit(db, current_user, "AI_RISK_CHECK", "application", app_obj.id, {"provider": result["provider"]}, ip)
+    db.commit()
+    return result
+
+
+@router.post("/{app_id}/ai-train", dependencies=[Depends(verify_csrf)])
+def train_ai_on_case(
+    app_id: int,
+    payload: AiTrainPayload,
+    request: Request,
+    current_user: User = Depends(require_roles("expert", "chair", "secretary")),
+    db: Session = Depends(get_db),
+):
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    note = f"[{app_obj.direction}] {payload.pattern_note.strip()[:500]}"
+    db.add(AiTrainingExample(direction=app_obj.direction, pattern_note=note, created_by=current_user.login))
+    ip = request.client.host if request.client else ""
+    log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_obj.id, {"direction": app_obj.direction}, ip)
+    db.commit()
+    total = db.scalar(select(func.count(AiTrainingExample.id))) or 0
+    return {"status": "ok", "total_examples": total}
