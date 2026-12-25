@@ -29,6 +29,7 @@ import {
   ExpertRegistryItem,
   UserInfo,
 } from '../types/domain';
+import { ProtectedDocumentViewer } from './ProtectedDocumentViewer';
 import { StatusBadge } from './StatusBadge';
 
 const FILE_KIND_LABELS: Record<string, string> = {
@@ -97,9 +98,12 @@ export function ApplicationDetailModal({
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
 
   const [previewData, setPreviewData] = useState<{
+    fileId: number;
     filename: string;
     extracted_text: string;
     inline_url: string | null;
+    protected: boolean;
+    watermark: string;
   } | null>(null);
 
   // Secretary controls
@@ -205,15 +209,25 @@ export function ApplicationDetailModal({
     setError(null);
     try {
       const res = await previewFile(app.id, fileId);
+      const isExpertManuscript =
+        isExpertOrChair &&
+        (res.file_kind === 'material' || res.file_kind === 'abstract_ru');
+      const isProtected = Boolean(res.protected || isExpertManuscript);
       setPreviewData({
+        fileId,
         filename: res.original_filename,
         extracted_text: res.extracted_text,
-        inline_url: res.inline_url ? getFileInlineUrl(app.id, fileId) : null,
+        inline_url: !isProtected && res.inline_url ? getFileInlineUrl(app.id, fileId) : null,
+        protected: isProtected,
+        watermark: res.watermark || `${user.full_name} · ${user.login}`,
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка предпросмотра');
     }
   };
+
+  const getNewTabPreviewUrl = (appId: number, fileId: number) =>
+    `/?view=preview&appId=${appId}&fileId=${fileId}`;
 
   const handleAutoRoutePreview = async (applyNow: boolean) => {
     if (!app) return;
@@ -363,7 +377,7 @@ export function ApplicationDetailModal({
                 <h3>Материалы и документы</h3>
                 {isExpertOrChair && (
                   <span className="muted-sm">
-                    Для эксперта доступен просмотр в браузере (скачивание исходных материалов ограничено)
+                    Для эксперта доступен защищенный просмотр (копирование, печать и скачивание исходных материалов ограничены)
                   </span>
                 )}
               </div>
@@ -377,7 +391,7 @@ export function ApplicationDetailModal({
                     const allowDownload = !(isExpertOrChair && isManuscript);
                     return (
                       <li key={f.id} className="file-list__item">
-                        <div>
+                        <div className="file-list__info">
                           <strong>{f.original_filename}</strong>{' '}
                           <span className="muted-sm">
                             ({FILE_KIND_LABELS[f.file_kind] || f.file_kind}, v{f.version},{' '}
@@ -388,12 +402,20 @@ export function ApplicationDetailModal({
                           )}
                         </div>
                         <div className="file-list__actions">
+                          <a
+                            href={getNewTabPreviewUrl(app.id, f.id)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="btn btn--primary btn--sm"
+                          >
+                            В отдельной вкладке ↗
+                          </a>
                           <button
                             type="button"
                             className="btn btn--secondary btn--sm"
                             onClick={() => void handlePreview(f.id)}
                           >
-                            Просмотр в браузере
+                            Просмотр здесь
                           </button>
                           {allowDownload && (
                             <a
@@ -415,16 +437,39 @@ export function ApplicationDetailModal({
               {previewData && (
                 <div className="preview-box">
                   <div className="preview-box__head">
-                    <strong>Предпросмотр: {previewData.filename}</strong>
-                    <button
-                      type="button"
-                      className="btn btn--secondary btn--sm"
-                      onClick={() => setPreviewData(null)}
-                    >
-                      Скрыть
-                    </button>
+                    <div className="preview-box__title">
+                      <strong>Предпросмотр: {previewData.filename}</strong>
+                      {previewData.protected && (
+                        <span className="badge badge--returned">
+                          Защищено от копирования
+                        </span>
+                      )}
+                    </div>
+                    <div className="file-list__actions">
+                      <a
+                        href={getNewTabPreviewUrl(app.id, previewData.fileId)}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="btn btn--primary btn--sm"
+                      >
+                        На весь экран ↗
+                      </a>
+                      <button
+                        type="button"
+                        className="btn btn--secondary btn--sm"
+                        onClick={() => setPreviewData(null)}
+                      >
+                        Скрыть
+                      </button>
+                    </div>
                   </div>
-                  {previewData.inline_url ? (
+                  {previewData.protected ? (
+                    <ProtectedDocumentViewer
+                      text={previewData.extracted_text}
+                      watermarkText={previewData.watermark}
+                      fontSize={14}
+                    />
+                  ) : previewData.inline_url ? (
                     <iframe
                       title={previewData.filename}
                       src={previewData.inline_url}

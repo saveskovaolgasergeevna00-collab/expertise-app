@@ -109,7 +109,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
           </div>
         </div>
 
-        <div className="tabs" style={{ marginBottom: '1.25rem' }}>
+        <div className="tabs tabs--login">
           <button
             type="button"
             className={`tab${mode === 'login' ? ' tab--active' : ''}`}

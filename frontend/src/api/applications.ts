@@ -275,10 +275,14 @@ export async function previewFile(
   fileId: number
 ): Promise<{
   id: number;
+  file_kind: string;
   original_filename: string;
   mime_type: string;
+  version: number;
   extracted_text: string;
   inline_url: string | null;
+  protected?: boolean;
+  watermark?: string | null;
 }> {
   return apiFetch(`/applications/${appId}/files/${fileId}/preview`);
 }
