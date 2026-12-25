@@ -23,6 +23,7 @@ from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer
 
 from app.models.models import Application, ExpertReview, User
+from app.services.routing import names_match
 
 CHECKBOX_FORMULATIONS: dict[str, str] = {
     "А": "А. Материалы не содержат сведений, составляющих государственную тайну, и не подлежат засекречиванию.",
@@ -133,15 +134,19 @@ def assemble_conclusion_text(
             extra_notes.append("с рекомендацией оформления предварительной патентной заявки")
         suffix = f" ({'; '.join(extra_notes)})" if extra_notes else ""
         pub_date_str = app.publication_date.strftime("%d.%m.%Y")
+        place = app.publication_place or "указанном издании"
+        if "«" not in place:
+            place = f"«{place}»"
         summary = (
-            f"Материалы «{app.title}» могут быть опубликованы в «{app.publication_place or 'указанном издании'}» "
+            f"Материалы «{app.title}» могут быть опубликованы в {place} "
             f"(планируемая дата публикации: {pub_date_str}){suffix}."
         )
 
     lines = [
-        "Выбранные формулировки КВЭК:",
+        "В представленных материалах:",
         *formulations,
         "",
+        "Заключение:",
         f"Итоговое решение: {summary}",
     ]
     if opinions:
@@ -158,8 +163,7 @@ def format_initials(full_name: str) -> str:
         return cleaned
     surname = parts[0]
     rest = parts[1:3]
-    # Если уже переданы инициалы (например 'А.В.') — оставляем как есть
-    if all(len(p.rstrip(".")) <= 2 for p in rest):
+    if all(len(part) == 1 for part in " ".join(rest).replace(".", " ").split()):
         return f"{surname} {' '.join(rest)}"
     initials = "".join(f"{p[0].upper()}." for p in rest if p)
     return f"{surname} {initials}"
@@ -170,9 +174,11 @@ def _format_coauthors(app: Application, author_user: User) -> str:
         coauthors = json.loads(app.coauthors_json or "[]")
     except json.JSONDecodeError:
         coauthors = []
-    if coauthors:
-        return ", ".join(format_initials(str(c)) for c in coauthors)
-    return format_initials(author_user.full_name)
+    authors = [author_user.full_name]
+    for coauthor in coauthors:
+        if isinstance(coauthor, str) and coauthor.strip() and not names_match(author_user.full_name, coauthor):
+            authors.append(coauthor)
+    return ", ".join(format_initials(name) for name in authors)
 
 
 def generate_author_reference_docx(
@@ -305,57 +311,81 @@ def generate_author_reference_pdf(
     return buf.getvalue()
 
 
+def _conclusion_sections(
+    app: Application,
+    author_user: User,
+    commission_users: list[User],
+    reviews: list[ExpertReview],
+) -> tuple[list[str], str, list[str]]:
+    approval = ["Утверждение председателем КВЭК", "АНОО ВО «Университет «Сириус»"]
+    if app.chair_signed_at and app.chair_signed_by:
+        approval.extend([
+            format_initials(app.chair_signed_by),
+            f"Утверждено {app.chair_signed_at:%d.%m.%Y %H:%M} UTC",
+        ])
+    else:
+        approval.append("На утверждении")
+
+    reg_num = app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"
+    reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
+    heading = f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {reg_num}"
+    body = [
+        "о возможности открытого опубликования",
+        f"Дата регистрации: {reg_date}",
+        "Комиссия внутреннего экспертного контроля АНОО ВО «Университет «Сириус», "
+        "созданная приказом Университета от 01.10.2026 № 1557-ОД-У, рассмотрела "
+        "представленные для экспертизы материалы:",
+        f"{app.material_type} «{app.title}»",
+        f"Автор(ы): {_format_coauthors(app, author_user)}",
+        f"Направление: {app.direction} (Маршрут {app.route})",
+        f"Место публикации: {app.publication_place or 'Не указано'}",
+        f"Дата публикации: {app.publication_date:%d.%m.%Y}",
+        "",
+        *(app.conclusion_text or "").splitlines(),
+        "",
+    ]
+    review_by_expert = {r.expert_id: r for r in reviews}
+    for role, label in (("chair", "Председатель комиссии:"), ("expert", "Члены комиссии:")):
+        body.append(label)
+        for member in commission_users:
+            if member.role != role:
+                continue
+            review = review_by_expert.get(member.id)
+            stamp = f"мнение подписано {review.signed_at:%d.%m.%Y %H:%M} UTC" if review else "ожидает подписи"
+            body.append(f"{format_initials(member.full_name)} — {stamp}")
+
+    body.append(
+        "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору)."
+    )
+    return approval, heading, body
+
+
 def generate_conclusion_docx(
     app: Application,
     author_user: User,
     commission_users: list[User],
     reviews: list[ExpertReview],
 ) -> bytes:
+    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews)
     doc = Document()
     style = doc.styles["Normal"]
     style.font.name = "Times New Roman"
     style.font.size = Pt(11)
-
-    p_app = doc.add_paragraph()
+    style.paragraph_format.space_after = Pt(3)
+    style.paragraph_format.line_spacing = 1.0
+    p_app = doc.add_paragraph("\n".join(approval))
     p_app.alignment = WD_ALIGN_PARAGRAPH.RIGHT
-    p_app.add_run(
-        "УТВЕРЖДАЮ\n"
-        f"Председатель КВЭК АНОО ВО «Университет «Сириус»\n"
-        f"{format_initials(app.chair_signed_by) if app.chair_signed_by else 'Денисенко Н.Д.'}\n"
-        f"{app.chair_signed_at.strftime('%d.%m.%Y %H:%M UTC') if app.chair_signed_at else 'На утверждении'}"
-    )
-
     h = doc.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run_h = h.add_run("ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № " + (app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"))
+    run_h = h.add_run(heading)
     run_h.bold = True
     run_h.font.size = Pt(13)
-
-    reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
-    doc.add_paragraph(
-        f"Комиссия по экспортному контролю (КВЭК), действующая на основании приказа от 01.10.2026 № 1557-ОД-У, "
-        f"рассмотрела от {reg_date} материал ({app.material_type}): «{app.title}»."
-    )
-    doc.add_paragraph(f"Автор(ы): {_format_coauthors(app, author_user)}")
-    doc.add_paragraph(f"Направление: {app.direction} (Маршрут {app.route})")
-    doc.add_paragraph(f"Место публикации: {app.publication_place or 'Не указано'}")
-
-    doc.add_paragraph(app.conclusion_text or "")
-
-    doc.add_paragraph("Подписи членов КВЭК:")
-    review_by_expert = {r.expert_id: r for r in reviews}
-    for member in commission_users:
-        rev = review_by_expert.get(member.id)
-        stamp = (
-            f"подписано {rev.signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
-            if rev
-            else "ожидает подписи"
-        )
-        doc.add_paragraph(f"- {format_initials(member.full_name)} ({member.position or 'Член КВЭК'}): {stamp}")
-
-    doc.add_paragraph(
-        "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору)."
-    )
+    for line in body:
+        p = doc.add_paragraph(line)
+        if line == "о возможности открытого опубликования":
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        if line.endswith(":"):
+            p.paragraph_format.keep_with_next = True
 
     buf = io.BytesIO()
     doc.save(buf)
@@ -368,6 +398,7 @@ def generate_conclusion_pdf(
     commission_users: list[User],
     reviews: list[ExpertReview],
 ) -> bytes:
+    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews)
     font_reg, font_bold = _ensure_cyrillic_fonts()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
@@ -375,60 +406,17 @@ def generate_conclusion_pdf(
     normal = ParagraphStyle("RusNormal", parent=styles["Normal"], fontName=font_reg, fontSize=10, leading=14)
     right = ParagraphStyle("RusRight", parent=normal, alignment=2, fontSize=9.5, leading=13)
     center_bold = ParagraphStyle("RusTitle", parent=normal, alignment=1, fontName=font_bold, fontSize=12.5, spaceAfter=10)
-
-    reg_num = app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"
-    reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
-    chair_line = (
-        app.chair_signed_at.strftime("%d.%m.%Y %H:%M UTC")
-        if app.chair_signed_at
-        else "На утверждении"
-    )
-
     story = [
-        Paragraph(
-            f"УТВЕРЖДАЮ<br/>Председатель КВЭК АНОО ВО «Университет «Сириус»<br/>"
-            f"{_xml(format_initials(app.chair_signed_by) if app.chair_signed_by else 'Денисенко Н.Д.')}<br/>{_xml(chair_line)}",
-            right,
-        ),
+        Paragraph("<br/>".join(_xml(line) for line in approval), right),
         Spacer(1, 10),
-        Paragraph(f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {_xml(reg_num)}", center_bold),
-        Paragraph(
-            f"Комиссия по экспортному контролю (КВЭК), действующая на основании приказа от 01.10.2026 № 1557-ОД-У, "
-            f"рассмотрела от {_xml(reg_date)} материал ({_xml(app.material_type)}): «{_xml(app.title)}».",
-            normal,
-        ),
-        Spacer(1, 4),
-        Paragraph(f"Автор(ы): {_xml(_format_coauthors(app, author_user))}", normal),
-        Paragraph(f"Направление: {_xml(app.direction)} (Маршрут {_xml(app.route)})", normal),
-        Paragraph(f"Место публикации: {_xml(app.publication_place or 'Не указано')}", normal),
-        Spacer(1, 8),
+        Paragraph(_xml(heading), center_bold),
     ]
-
-    for line in (app.conclusion_text or "").splitlines():
+    for line in body:
         if line.strip():
-            story.append(Paragraph(_xml(line), normal))
+            paragraph = Paragraph(_xml(line), normal)
+            paragraph.keepWithNext = line.endswith(":")
+            story.append(paragraph)
         else:
             story.append(Spacer(1, 4))
-
-    story.append(Spacer(1, 8))
-    story.append(Paragraph("Подписи членов КВЭК:", normal))
-    review_by_expert = {r.expert_id: r for r in reviews}
-    for member in commission_users:
-        rev = review_by_expert.get(member.id)
-        stamp = (
-            f"подписано {rev.signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
-            if rev
-            else "ожидает подписи"
-        )
-        story.append(Paragraph(f"- {_xml(format_initials(member.full_name))} ({_xml(member.position or 'Член КВЭК')}): {_xml(stamp)}", normal))
-
-    story.append(Spacer(1, 8))
-    story.append(
-        Paragraph(
-            "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору).",
-            normal,
-        )
-    )
-
     doc.build(story)
     return buf.getvalue()
