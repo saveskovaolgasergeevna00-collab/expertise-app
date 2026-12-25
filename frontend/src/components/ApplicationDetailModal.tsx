@@ -309,12 +309,7 @@ export function ApplicationDetailModal({
 
   const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
   const isAssignedToMe = Boolean(app && isExpertOrChair && app.author_id !== user.id);
-  useEffect(() => {
-    if (isAssignedToMe && !aiAutoOpened && app && ['in_review', 'extra_review', 'reviews_collected', 'on_signing'].includes(app.status)) {
-      setAiSplitOpen(true);
-      setAiAutoOpened(true);
-    }
-  }, [isAssignedToMe, aiAutoOpened, app]);
+
   const stageIndex = app ? getStageIndex(app.status) : -1;
 
   return (
