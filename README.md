@@ -1,37 +1,168 @@
 # Экспертиза-Сириус
 
-Веб-система для проведения внутренней экспертизы материалов, предназначенных к открытому опубликованию в АНОО ВО «Университет «Сириус» (кейс хакатона **HACK 2026/27**).
+Веб-система автоматизации внутреннего экспертного контроля материалов, предназначенных к открытому опубликованию в АНОО ВО «Университет «Сириус» (кейс хакатона **HACK 2026/27**).
 
-## Архитектура и основные точки входа
+---
 
-- **Frontend (`frontend/`):** React 18 + TypeScript + Parcel (в Docker — сборка и раздача через `nginx:1.27-alpine` на порту `3000`, проксирование `/api/` → `http://backend:8000/`).
-- **Backend (`backend/`):** FastAPI + SQLAlchemy 2.0 + Pydantic + ReportLab / python-docx (порт `8000`, точка входа `app.main:app`, healthcheck `GET /health`).
-- **База данных:** PostgreSQL 16 (`db` в `docker-compose.yml`).
-- **Внешние зависимости:**
-  - Справочные ссылки экспортного контроля ФСТЭК: `https://www.ecguide.ru/` и `https://fstec.ru/`.
-  - Интеграция с корпоративным Yandex SSO предусмотрена в дорожной карте развития; в текущей версии реализована полноценная регистрация авторов и вход по паролю (`PBKDF2-HMAC-SHA256` + `HttpOnly` JWT-сессия).
+## Содержание
 
-## Быстрый запуск (Docker Compose)
+- [Архитектура и стек](#архитектура-и-стек)
+- [Требования](#требования)
+- [Полная установка и запуск через Docker Compose](#полная-установка-и-запуск-через-docker-compose)
+- [Локальная установка без Docker (для разработки)](#локальная-установка-без-docker-для-разработки)
+- [Тестовые учетные записи (М12)](#тестовые-учетные-записи-м12)
+- [Переменные окружения](#переменные-окружения)
+- [Структура проекта](#структура-проекта)
+- [Информационная безопасность и 152-ФЗ](#информационная-безопасность-и-152-фз)
+- [Проверка и автотесты](#проверка-и-автотесты)
 
-1. Создайте файл переменных окружения из шаблона:
-   ```bash
-   cp .env.example .env
-   ```
-   При необходимости задайте случайный `SECRET_KEY` и `POSTGRES_PASSWORD`.
+---
 
-2. Соберите и запустите все сервисы:
-   ```bash
-   docker compose up -d --build
-   ```
+## Архитектура и стек
 
-3. Откройте в браузере:
-   - Приложение: `http://localhost:3000`
-   - OpenAPI / Swagger бэкенда: `http://localhost:8000/docs`
-   - Проверка здоровья: `http://localhost:8000/health`
+- **Frontend (`frontend/`):** React 18 + TypeScript + Parcel. В Docker собирается в статический бандл и отдаётся через `nginx:1.27-alpine` на порту `3000` (контейнер слушает `8080`). Запросы `/api/*` проксируются Nginx на `http://backend:8000/*`.
+- **Backend (`backend/`):** FastAPI (Python 3.12) + SQLAlchemy 2.0 + Pydantic + ReportLab (PDF с `DejaVuSans`) + `python-docx` (DOCX) + `pypdf`. Точка входа: `app.main:app`, healthcheck: `GET /health`.
+- **База данных (`db`):** PostgreSQL 16 (`postgres:16-alpine`). При первом запуске таблицы и синтетические тестовые данные (М12) создаются автоматически.
+- **Хранилище файлов:** Docker-том `backend_uploads` (файлы хранятся под UUID-именами).
+- **Внешние справочные ресурсы:** `https://www.ecguide.ru/` и `https://fstec.ru/` (поиск по спискам контролируемых товаров и технологий ФСТЭК).
+
+Интеграция с корпоративным Yandex SSO предусмотрена на следующие итерации; в текущей версии реализована полноценная регистрация авторов, вход по паролю (`PBKDF2-HMAC-SHA256` + `HttpOnly` JWT-сессия) и Личный кабинет для каждой роли.
+
+---
+
+## Требования
+
+### Вариант 1: Docker (рекомендуется)
+- Git
+- Docker Engine **24+** (или Docker Desktop)
+- Docker Compose **v2+** (`docker compose version`)
+- Свободные порты: **`3000`** (веб-интерфейс) и **`8000`** (REST API)
+
+### Вариант 2: Без Docker (локальная разработка)
+- Git
+- Python **3.12** (на Python 3.14 см. примечание в разделе локальной установки)
+- Node.js **20+** (проверено на **v22**) и `npm`
+
+---
+
+## Полная установка и запуск через Docker Compose
+
+### 1. Клонирование репозитория
+
+```bash
+git clone https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+cd expertise-app
+```
+
+Если нужный код находится в ветке `feat/mvp-complete`, переключитесь на неё:
+
+```bash
+git checkout feat/mvp-complete
+```
+
+### 2. Настройка переменных окружения
+
+Скопируйте шаблон `.env.example` в `.env`:
+
+```bash
+cp .env.example .env
+```
+
+*(В Windows PowerShell: `Copy-Item .env.example .env`)*
+
+Сгенерируйте случайные значения для `POSTGRES_PASSWORD` и `SECRET_KEY` и пропишите их в `.env` (например, через Python):
+
+```bash
+python3 -c 'import secrets; print("POSTGRES_PASSWORD=" + secrets.token_hex(12)); print("SECRET_KEY=" + secrets.token_hex(32))'
+```
+
+### 3. Сборка и запуск всех сервисов
+
+```bash
+docker compose up -d --build
+```
+
+*(На Linux, если пользователь ещё не перезашёл после добавления в группу `docker`, используйте `sudo docker compose up -d --build`.)*
+
+### 4. Проверка готовности
+
+Дождитесь, пока `db` и `backend` перейдут в статус `healthy`:
+
+```bash
+docker compose ps
+curl http://localhost:8000/health
+curl http://localhost:3000/api/health
+```
+
+Ожидаемый ответ на оба запроса:
+
+```json
+{"status":"ok","db":"ok"}
+```
+
+### 5. Открытие в браузере
+
+- **Веб-приложение:** `http://localhost:3000`
+- **Swagger / OpenAPI документация API:** `http://localhost:8000/docs`
+- **ReDoc:** `http://localhost:8000/redoc`
+
+### 6. Полезные команды управления
+
+```bash
+# Посмотреть логи всех сервисов (или только backend)
+docker compose logs -f
+docker compose logs -f backend
+
+# Остановить контейнеры (данные БД сохранятся)
+docker compose down
+
+# Полный сброс с пересозданием БД и повторной загрузкой тестовых данных
+docker compose down -v
+docker compose up -d --build
+```
+
+---
+
+## Локальная установка без Docker (для разработки)
+
+### Backend (FastAPI)
+
+```bash
+cd backend
+python3 -m venv .venv
+
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .venv\Scripts\Activate.ps1
+
+pip install --upgrade pip
+pip install -r requirements.txt
+uvicorn app.main:app --reload --port 8000
+```
+
+- Без переменной `DATABASE_URL` бэкенд автоматически использует локальную SQLite-базу `backend/dev.db` и заполняет её тестовыми данными при первом старте.
+- **Примечание для Python 3.14:** для `psycopg-binary` может не существовать колеса версии `3.2.3`. Используйте Python **3.12** (как в Docker) либо для локального запуска с SQLite установите пакеты без `psycopg[binary]` или обновите его до `>=3.2.10`.
+
+### Frontend (React + Parcel)
+
+В отдельном терминале:
+
+```bash
+cd frontend
+npm install
+npm start
+```
+
+Приложение откроется на `http://localhost:3000` и будет обращаться к API по адресу `http://localhost:8000` (настраивается в `frontend/src/api/config.ts`).
+
+---
 
 ## Тестовые учетные записи (М12)
 
-Пароль для всех демонстрационных учетных записей: **`Sirius2026!`** (или зарегистрируйте нового автора через вкладку «Регистрация автора»).
+Общий пароль для всех демонстрационных аккаунтов: **`Sirius2026!`**
+
+Также можно зарегистрировать нового автора прямо на вкладке **«Регистрация автора»** на экране входа.
 
 | Роль | Логин | ФИО | Примечание |
 |---|---|---|---|
@@ -47,21 +178,84 @@
 | Эксперт (Замещающий Б) | `expert_sinyukhin@sirius.ru` | Синюхин А.Б. | Замещает Королеву А.П. |
 | Администратор | `admin@sirius.ru` | Администратор Системы | Без доступа к текстам материалов |
 
+---
+
+## Переменные окружения
+
+Описываются в `.env` (шаблон — [.env.example](.env.example)):
+
+| Переменная | Назначение | Пример / по умолчанию |
+|---|---|---|
+| `POSTGRES_DB` | Имя базы данных PostgreSQL | `ekspertiza` |
+| `POSTGRES_USER` | Пользователь PostgreSQL | `ekspertiza` |
+| `POSTGRES_PASSWORD` | Пароль пользователя PostgreSQL | задать свой |
+| `SECRET_KEY` | Секрет для подписи JWT-сессий | случайная hex-строка (64 символа) |
+| `CORS_ORIGINS` | Разрешённые источники CORS (через запятую) | `http://localhost:3000,http://127.0.0.1:3000` |
+
+Дополнительно в `backend` поддерживаются `DATABASE_URL`, `UPLOAD_DIR`, `SEED_DATA_DIR`, `MAX_UPLOAD_MB` (по умолчанию `15`), `SESSION_TTL_HOURS` (по умолчанию `12`), `COOKIE_SECURE` (`true` для продакшена с HTTPS).
+
+---
+
+## Структура проекта
+
+```text
+expertise-app/
+├── backend/
+│   ├── app/
+│   │   ├── api/            # auth.py, applications.py, admin.py
+│   │   ├── core/           # config.py, database.py, security.py, seed.py
+│   │   ├── models/         # SQLAlchemy-модели
+│   │   ├── services/       # routing.py, docs_gen.py, files.py
+│   │   └── main.py         # точка входа FastAPI
+│   ├── tests/test_e2e.py   # 9 сквозных E2E и ИБ автотестов
+│   ├── Dockerfile
+│   └── requirements.txt
+├── frontend/
+│   ├── src/
+│   │   ├── api/            # config.ts, client.ts, applications.ts
+│   │   ├── assets/         # логотип Университета «Сириус»
+│   │   ├── components/     # ApplicationWizard, ApplicationDetailModal, StatusBadge
+│   │   ├── pages/          # LoginPage, ProfilePage, Author/Secretary/Expert/Admin Dashboard
+│   │   ├── types/          # domain.ts
+│   │   ├── App.tsx
+│   │   └── App.css
+│   ├── nginx.conf          # reverse proxy /api -> backend:8000
+│   ├── Dockerfile
+│   ├── package.json
+│   └── package-lock.json
+├── docs/
+│   ├── api-contract.md     # описание всех REST-эндпоинтов
+│   ├── test-cases/         # qa_checklist.md
+│   └── test-data/          # синтетические фикстуры М12 (JSON, DOCX, PDF)
+├── docker-compose.yml
+├── .env.example
+└── README.md
+```
+
+---
+
 ## Информационная безопасность и 152-ФЗ
 
-- **Аутентификация и сессии:** пароли хранятся в виде стойкого хеша `PBKDF2-HMAC-SHA256` (260 000 итераций, уникальная соль); `HttpOnly`, `SameSite=Lax` JWT-cookie `sirius_session` + проверка `X-CSRF-Token` (`Double Submit Cookie`) для всех изменяющих запросов.
-- **Разграничение прав (RBAC):** серверная проверка ролей и владения — автор видит только свои заявки, эксперт только назначенные, администратор получает `403` при попытке доступа к заявкам и файлам (и не может заблокировать сам себя). Скачивание исходных материалов экспертом заблокировано (`403`), доступен только просмотр в браузере.
-- **Проверка загружаемых файлов:** белый список расширений (`.pdf`, `.docx`, `.doc`, `.txt`), ограничение 15 МБ, проверка magic bytes (`%PDF-`, `PK\x03\x04`), хранение под UUID-именами.
-- **Неизменяемый журнал аудита:** все действия фиксируются с SHA-256 хеш-цепочкой (`prev_hash` → `entry_hash`), проверяемой на целостность.
-- **Ограничение частоты запросов и заголовки:** rate-limit middleware, `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, безопасный экспорт CSV.
-- **Секреты вне Git:** конфигурация через `.env.example`, `.env` в `.gitignore`, контейнеры запускаются от непривилегированных пользователей (`appuser`, `nginx`).
+- **Пароли и сессии:** хранение паролей в виде `PBKDF2-HMAC-SHA256` (260 000 итераций, уникальная соль); JWT-cookie `sirius_session` (`HttpOnly`, `SameSite=Lax`) и проверка `X-CSRF-Token` (`Double Submit Cookie`) для всех изменяющих запросов.
+- **Разграничение прав (RBAC):** серверная проверка ролей и владения (автор видит только свои заявки, эксперт — только назначенные, администратор получает `403` при доступе к заявкам и файлам и защищён от самоблокировки). Скачивание исходных материалов экспертом заблокировано (`403`), доступен только просмотр в браузере.
+- **Проверка файлов:** белый список расширений (`.pdf`, `.docx`, `.doc`, `.txt`), ограничение 15 МБ, проверка magic bytes (`%PDF-`, `PK\x03\x04`), хранение под UUID-именами.
+- **Аудит и защита:** неизменяемый журнал действий с SHA-256 хеш-цепочкой (`prev_hash` → `entry_hash`), rate limiting (300 req/min на IP), заголовки `X-Content-Type-Options: nosniff` и `X-Frame-Options: SAMEORIGIN`, защита CSV-экспорта от формульных инъекций.
+- **Контейнеры и секреты:** сервисы работают от непривилегированных пользователей (`appuser`, `nginx`); `.env` исключён через `.gitignore`.
 
-## Тестирование и проверка
+---
+
+## Проверка и автотесты
 
 ```bash
-# Автотесты бэкенда (внутри контейнера)
+# Сквозные E2E-тесты бэкенда внутри контейнера (9/9)
 docker compose exec -T backend python -m pytest -v
 
-# Проверка типов и сборка фронтенда
-cd frontend && npm run typecheck && npm run build
+# Проверка типов и production-сборка фронтенда
+cd frontend
+npm run typecheck
+npm run build
+npm audit --omit=dev
 ```
+
+Подробное описание эндпоинтов: [docs/api-contract.md](docs/api-contract.md).
+Чек-лист QA: [docs/test-cases/qa_checklist.md](docs/test-cases/qa_checklist.md).
