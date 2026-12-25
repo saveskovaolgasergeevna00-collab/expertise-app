@@ -1,5 +1,7 @@
 services:
   db:
+    mem_limit: 192m
+    command: postgres -c shared_buffers=32MB -c max_connections=30
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
@@ -15,6 +17,7 @@ services:
       retries: 10
 
   backend:
+    mem_limit: 256m
     extra_hosts:
       - "host.docker.internal:host-gateway"
     build:
@@ -23,6 +26,8 @@ services:
     restart: unless-stopped
     depends_on:
       db:
+    mem_limit: 192m
+    command: postgres -c shared_buffers=32MB -c max_connections=30
         condition: service_healthy
     ports:
       - "8000:8000"
@@ -43,12 +48,14 @@ services:
       retries: 10
 
   frontend:
+    mem_limit: 64m
     build:
       context: ./frontend
       dockerfile: Dockerfile
     restart: unless-stopped
     depends_on:
       backend:
+    mem_limit: 256m
     extra_hosts:
       - "host.docker.internal:host-gateway"
         condition: service_healthy
