@@ -45,6 +45,69 @@
 
 ---
 
+## Быстрый запуск для всех ОС (Windows / Ubuntu / Fedora / Arch / macOS)
+
+> **Предварительно:** установите **Git**, **Node.js (20+)** и **Docker** (Docker Desktop на Windows/macOS или пакеты `docker` + `docker-compose` на Linux).
+
+### 1. Windows (PowerShell)
+> Запустите **Docker Desktop** перед выполнением команд.
+```powershell
+git clone https://github.com
+cd expertise-app
+Copy-Item .env.example .env
+cd frontend; npm install --no-audit --no-fund; npm run build; cd ..
+docker compose up -d --build
+Start-Process "http://localhost:3000"
+```
+
+### 2. Ubuntu / Debian / Pop!_OS / Linux Mint
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo systemctl enable --now docker
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+### 3. Fedora / RHEL / CentOS
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo systemctl enable --now docker
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+### 4. Arch Linux / Manjaro / EndeavourOS
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo systemctl enable --now docker
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+### 5. macOS (Терминал)
+> Запустите **Docker Desktop** перед выполнением команд.
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+docker compose up -d --build
+open "http://localhost:3000"
+```
+
+> **Если браузер открылся на пару секунд раньше, чем запустился сервер:** просто нажмите **`F5`** (`Ctrl + R`) на странице `http://localhost:3000`.
+
+---
+
 ## Полная установка и запуск через Docker Compose
 
 ### 1. Клонирование репозитория
