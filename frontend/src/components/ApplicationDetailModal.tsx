@@ -237,7 +237,7 @@ export function ApplicationDetailModal({
       const isExpertManuscript =
         isExpertOrChair &&
         (res.file_kind === 'material' || res.file_kind === 'abstract_ru');
-      const isProtected = Boolean(res.protected || isExpertManuscript);
+      const isProtected = res.protected ?? isExpertManuscript;
       setPreviewData({
         fileId,
         filename: res.original_filename,
@@ -307,8 +307,9 @@ export function ApplicationDetailModal({
     });
   };
 
-  const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
-  const isAssignedToMe = Boolean(app && isExpertOrChair && app.author_id !== user.id);
+  const isOwnApplication = app?.author_id === user.id;
+  const isExpertOrChair = !isOwnApplication && (user.role === 'expert' || user.role === 'chair');
+  const isAssignedToMe = isExpertOrChair && app?.commission.some((member) => member.expert_id === user.id);
 
   const stageIndex = app ? getStageIndex(app.status) : -1;
 
@@ -379,7 +380,7 @@ export function ApplicationDetailModal({
               </div>
             )}
 
-            {(app.status === 'approved' || app.status === 'archived') && (
+            {isOwnApplication && (app.status === 'approved' || app.status === 'archived') && (
               <div style={{ marginTop: 10, padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12.5, color: '#334155' }}>
                   <b>(!) По Инструкции КВЭК:</b> если после получения ЭЗ материалы существенно изменились по сути и содержанию, требуется повторная экспертиза.
@@ -587,7 +588,7 @@ export function ApplicationDetailModal({
             </section>
 
             {/* Действия Автора */}
-            {user.role === 'author' && (app.status === 'draft' || app.status === 'returned') && (
+            {isOwnApplication && (app.status === 'draft' || app.status === 'returned') && (
               <section className="detail-section">
                 <h3>Редактирование и отправка (Автор)</h3>
                 <div className="form-grid" style={{ marginBottom: '0.75rem' }}>
@@ -701,7 +702,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'author' && app.status === 'pending' && (
+            {isOwnApplication && app.status === 'pending' && (
               <div className="panel__actions">
                 <button
                   type="button"
@@ -990,7 +991,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {isExpertOrChair && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
+            {isAssignedToMe && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
               <section className="detail-section">
                 <h3>Экспертная оценка (чек-боксы А–Ж)</h3>
                 <div className="checkbox-list">
@@ -1066,7 +1067,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'chair' && app.status === 'on_signing' && (
+            {isAssignedToMe && user.role === 'chair' && app.status === 'on_signing' && (
               <section className="detail-section">
                 <h3>Утверждение итогового заключения (Председатель КВЭК)</h3>
                 <pre className="preview-box__text">{app.conclusion_text}</pre>
