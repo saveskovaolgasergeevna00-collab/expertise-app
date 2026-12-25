@@ -1,5 +1,6 @@
 import { apiFetch, getApiUrl } from './client';
 import {
+  AdminApplicationItem,
   ApplicationDetail,
   ApplicationSummary,
   AuditLogEntry,
@@ -405,4 +406,23 @@ export async function fetchAuditLog(params?: {
 
 export function getAuditExportUrl(): string {
   return getApiUrl('/admin/audit/export');
+}
+
+export async function fetchAdminApplications(params?: {
+  search?: string;
+  status?: string;
+}): Promise<AdminApplicationItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.search) sp.set('search', params.search);
+  if (params?.status) sp.set('status', params.status);
+  const q = sp.toString() ? `?${sp.toString()}` : '';
+  return apiFetch<AdminApplicationItem[]>(`/admin/applications${q}`);
+}
+
+export async function deleteAdminApplication(
+  appId: number
+): Promise<{ status: string; id: number }> {
+  return apiFetch<{ status: string; id: number }>(`/admin/applications/${appId}`, {
+    method: 'DELETE',
+  });
 }

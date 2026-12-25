@@ -1,6 +1,7 @@
 import csv
 import io
 import json
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
@@ -8,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
+from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     get_current_user,
@@ -329,6 +331,92 @@ def delete_user(
     )
     db.commit()
     return {"status": "deleted", "id": user_id}
+
+
+@router.get("/admin/applications")
+def list_admin_applications(
+    search: str | None = None,
+    status_filter: str | None = Query(default=None, alias="status"),
+    admin_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    """Метаданные заявок для администратора (без текстов материалов, файлов и мнений)."""
+    stmt = (
+        select(Application)
+        .options(joinedload(Application.author))
+        .order_by(Application.id.desc())
+    )
+    if status_filter:
+        stmt = stmt.where(Application.status == status_filter)
+    apps = db.scalars(stmt).all()
+
+    if search:
+        q = search.strip().lower()
+        apps = [
+            a
+            for a in apps
+            if q in a.title.lower()
+            or (a.reg_number and q in a.reg_number.lower())
+            or (a.author and q in a.author.full_name.lower())
+        ]
+
+    return [
+        {
+            "id": a.id,
+            "reg_number": a.reg_number,
+            "title": a.title,
+            "author_name": a.author.full_name if a.author else None,
+            "direction": a.direction,
+            "route": a.route,
+            "status": a.status,
+            "publication_date": a.publication_date.isoformat(),
+            "created_at": a.created_at.isoformat(),
+        }
+        for a in apps
+    ]
+
+
+@router.delete("/admin/applications/{app_id}", dependencies=[Depends(verify_csrf)])
+def delete_admin_application(
+    app_id: int,
+    request: Request,
+    admin_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    app = db.get(Application, app_id)
+    if not app:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+
+    stored_filenames = db.scalars(
+        select(ApplicationFile.stored_filename).where(ApplicationFile.application_id == app_id)
+    ).all()
+    old_status = app.status
+    reg_num = app.reg_number
+
+    db.delete(app)
+    ip = resolve_client_ip(request)
+    log_audit(
+        db,
+        admin_user,
+        "ADMIN_DELETE_APPLICATION",
+        "application",
+        app_id,
+        {
+            "application_id": app_id,
+            "status": old_status,
+            "reg_number": reg_num,
+        },
+        ip,
+    )
+    db.commit()
+
+    for stored_name in stored_filenames:
+        try:
+            (settings.UPLOAD_DIR / Path(stored_name).name).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return {"status": "deleted", "id": app_id}
 
 
 @router.get("/admin/experts")

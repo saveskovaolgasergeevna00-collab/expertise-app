@@ -213,3 +213,15 @@ export interface AuditLogEntry {
   ip_address: string;
   entry_hash: string;
 }
+
+export interface AdminApplicationItem {
+  id: number;
+  reg_number: string | null;
+  title: string;
+  author_name: string | null;
+  direction: string;
+  route: string;
+  status: ApplicationStatus;
+  publication_date: string;
+  created_at: string;
+}

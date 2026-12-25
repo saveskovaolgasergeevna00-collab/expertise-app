@@ -861,3 +861,62 @@ def test_audit_fixes_self_approve_xml_freshness_ratelimit_doc_and_profile(client
             hit_429 = True
             break
     assert hit_429 is True
+
+
+def test_admin_can_list_metadata_and_delete_applications(client: TestClient):
+    # Не-админ не имеет доступа к /admin/applications
+    _login(client, "author1@sirius.ru")
+    assert client.get("/admin/applications").status_code == 403
+    _login(client, "secretary@sirius.ru")
+    assert client.get("/admin/applications").status_code == 403
+
+    # Создаём тестовую заявку автором с файлом
+    csrf_a = _login(client, "author1@sirius.ru")
+    pub_date = add_working_days(date.today(), 22).isoformat()
+    cr = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_a},
+        json={
+            "title": "Заявка для удаления администратором",
+            "publication_place": "Тест",
+            "publication_date": pub_date,
+            "direction": "Биотехнологии",
+            "pages_count": 2,
+        },
+    )
+    assert cr.status_code == 200
+    app_id = cr.json()["id"]
+    assert (
+        client.post(
+            f"/applications/{app_id}/files",
+            headers={"X-CSRF-Token": csrf_a},
+            data={"file_kind": "material"},
+            files={
+                "file": (
+                    "del_test.docx",
+                    _make_docx_bytes("Секретный текст, недоступный админу."),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        ).status_code
+        == 200
+    )
+
+    # Не-админ не может удалить заявку через /admin/applications/{id}
+    assert client.delete(f"/admin/applications/{app_id}", headers={"X-CSRF-Token": csrf_a}).status_code == 403
+
+    # Админ видит только метаданные (без files/reviews/conclusion_text), а /applications/{id} по-прежнему 403
+    csrf_adm = _login(client, "admin@sirius.ru")
+    assert client.get(f"/applications/{app_id}").status_code == 403
+    admin_list = client.get("/admin/applications?search=удаления").json()
+    item = next((a for a in admin_list if a["id"] == app_id), None)
+    assert item is not None
+    assert "files" not in item
+    assert "reviews" not in item
+    assert "conclusion_text" not in item
+
+    # Админ удаляет заявку
+    del_r = client.delete(f"/admin/applications/{app_id}", headers={"X-CSRF-Token": csrf_adm})
+    assert del_r.status_code == 200
+    assert del_r.json()["status"] == "deleted"
+    assert client.delete(f"/admin/applications/{app_id}", headers={"X-CSRF-Token": csrf_adm}).status_code == 404

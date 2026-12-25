@@ -2,7 +2,9 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   createAdminUser,
   createDirectoryEntry,
+  deleteAdminApplication,
   deleteAdminUser,
+  fetchAdminApplications,
   fetchAdminUsers,
   fetchAuditLog,
   fetchDirectories,
@@ -13,7 +15,10 @@ import {
   updateExpertStatus,
 } from '../api/applications';
 import { ConfirmDialog } from '../components/ConfirmDialog';
+import { StatusBadge } from '../components/StatusBadge';
 import {
+  APPLICATION_STATUS_LABELS,
+  AdminApplicationItem,
   AuditLogEntry,
   DirectoryItemInfo,
   EXPERT_STATUS_LABELS,
@@ -33,11 +38,14 @@ const DIR_CATEGORY_LABELS: Record<string, string> = {
 };
 
 export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
-  const [tab, setTab] = useState<'users' | 'experts' | 'directories' | 'audit'>('users');
+  const [tab, setTab] = useState<'users' | 'experts' | 'applications' | 'directories' | 'audit'>('users');
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
+  const [adminApps, setAdminApps] = useState<AdminApplicationItem[]>([]);
+  const [appSearch, setAppSearch] = useState('');
+  const [appStatusFilter, setAppStatusFilter] = useState('');
   const [directories, setDirectories] = useState<DirectoryItemInfo[]>([]);
   const [auditItems, setAuditItems] = useState<AuditLogEntry[]>([]);
   const [chainValid, setChainValid] = useState(true);
@@ -72,6 +80,13 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
         setUsers(await fetchAdminUsers(userSearch || undefined, roleFilter || undefined));
       } else if (tab === 'experts') {
         setExperts(await fetchExperts());
+      } else if (tab === 'applications') {
+        setAdminApps(
+          await fetchAdminApplications({
+            search: appSearch || undefined,
+            status: appStatusFilter || undefined,
+          })
+        );
       } else if (tab === 'directories') {
         setDirectories(await fetchDirectories());
       } else {
@@ -86,7 +101,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки раздела');
     }
-  }, [tab, userSearch, roleFilter, auditRoleFilter, auditActionFilter, auditUserFilter]);
+  }, [tab, userSearch, roleFilter, appSearch, appStatusFilter, auditRoleFilter, auditActionFilter, auditUserFilter]);
 
   useEffect(() => {
     void loadTab();
@@ -149,6 +164,9 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
             </button>
             <button type="button" className={`tab${tab === 'experts' ? ' tab--active' : ''}`} onClick={() => setTab('experts')}>
               Реестр экспертов
+            </button>
+            <button type="button" className={`tab${tab === 'applications' ? ' tab--active' : ''}`} onClick={() => setTab('applications')}>
+              Заявки
             </button>
             <button type="button" className={`tab${tab === 'directories' ? ' tab--active' : ''}`} onClick={() => setTab('directories')}>
               Справочники и шаблоны
@@ -355,6 +373,74 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {tab === 'applications' && (
+          <div>
+            <p className="muted-sm" style={{ marginTop: 0 }}>
+              Отображаются только метаданные заявок (без доступа к текстам материалов, файлам и мнениям экспертов). Удаление безвозвратно стирает заявку и приложенные файлы.
+            </p>
+            <div className="filters-bar">
+              <input
+                className="input"
+                placeholder="Поиск по названию, номеру или автору…"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+              />
+              <select
+                className="input"
+                aria-label="Фильтр по статусу заявки"
+                value={appStatusFilter}
+                onChange={(e) => setAppStatusFilter(e.target.value)}
+              >
+                <option value="">Все статусы</option>
+                {Object.entries(APPLICATION_STATUS_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {adminApps.length === 0 ? (
+              <div className="app-state">Заявки не найдены.</div>
+            ) : (
+              <div className="table-list">
+                {adminApps.map((app) => (
+                  <div key={app.id} className="table-row">
+                    <div className="table-row__main">
+                      <div className="table-row__title">{app.title}</div>
+                      <div className="muted-sm">
+                        {app.reg_number || `ID ${app.id}`} · Автор: {app.author_name || '—'} · {app.direction} (Маршрут {app.route}) · Публикация: {app.publication_date}
+                      </div>
+                    </div>
+                    <div className="file-list__actions">
+                      <StatusBadge status={app.status} />
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        onClick={() =>
+                          setConfirmState({
+                            title: 'Удалить заявку безвозвратно?',
+                            message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) и все приложенные к ней файлы, назначения и заключения будут полностью удалены.`,
+                            confirmLabel: 'Удалить заявку',
+                            danger: true,
+                            onConfirm: async () => {
+                              await deleteAdminApplication(app.id);
+                              setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} удалена.`);
+                              await loadTab();
+                            },
+                          })
+                        }
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
