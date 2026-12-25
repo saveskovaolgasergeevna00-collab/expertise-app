@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { getFileInlineUrl, previewFile } from '../api/applications';
 import { ProtectedDocumentViewer } from '../components/ProtectedDocumentViewer';
+import { SiriusLogo } from '../components/SiriusLogo';
 import { UserInfo } from '../types/domain';
-
-const siriusLogo = new URL('../assets/sirius-logo.svg', import.meta.url).href;
 
 export function ProtectedPreviewPage({
   appId,
@@ -63,7 +62,7 @@ export function ProtectedPreviewPage({
     <div className="preview-page">
       <header className="preview-page__topbar">
         <div className="preview-page__left">
-          <img src={siriusLogo} alt="Университет «Сириус»" className="preview-page__logo" />
+          <SiriusLogo className="preview-page__logo" />
           <div className="preview-page__meta">
             <strong className="preview-page__title">
               {data?.filename || `Документ #${fileId}`}

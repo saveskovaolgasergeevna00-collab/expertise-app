@@ -2,10 +2,10 @@ import json
 import re
 from datetime import date, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.models import Application, ExpertProfile, User
+from app.models.models import Application, CommissionAssignment, ExpertProfile, User
 
 # Праздничные нерабочие дни РФ (2026-2027) для расчета 15 рабочих дней
 RU_HOLIDAYS_2026_2027: set[date] = {
@@ -129,13 +129,32 @@ STATUS_LABELS_RU = {
     "vacation": "в отпуске",
     "sick_leave": "на больничном",
     "business_trip": "в командировке",
+    "sick_leave": "на больничном",
     "inactive": "неактивен",
 }
+
+ACTIVE_WORKLOAD_STATUSES = {"in_review", "extra_review", "reviews_collected", "on_signing"}
+
+
+def _get_expert_workload_map(
+    db: Session,
+    exclude_app_id: int | None = None,
+) -> dict[int, int]:
+    stmt = (
+        select(CommissionAssignment.expert_id, func.count(CommissionAssignment.id))
+        .join(Application, Application.id == CommissionAssignment.application_id)
+        .where(Application.status.in_(ACTIVE_WORKLOAD_STATUSES))
+    )
+    if exclude_app_id is not None:
+        stmt = stmt.where(Application.id != exclude_app_id)
+    rows = db.execute(stmt.group_by(CommissionAssignment.expert_id)).all()
+    return {int(eid): int(cnt) for eid, cnt in rows}
 
 
 def auto_select_commission(db: Session, app: Application) -> dict:
     route = determine_route(app.direction)
     author_user = db.get(User, app.author_id)
+    workload_map = _get_expert_workload_map(db, exclude_app_id=app.id)
 
     profiles = db.scalars(
         select(ExpertProfile)
@@ -147,19 +166,51 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         if p.user.is_active and route in [r.strip() for r in p.routes.split(",")]
     ]
     primary_profiles = [p for p in route_profiles if p.is_primary]
-    primary_profiles.sort(key=lambda p: (not p.is_chair, p.user_id))
+    primary_profiles.sort(key=lambda p: (not p.is_chair, workload_map.get(p.user_id, 0), p.user_id))
 
     selected: list[dict] = []
     selected_ids: set[int] = set()
     notes: list[str] = []
+    balanced_by_load = False
 
     profile_by_user_id = {p.user_id: p for p in profiles}
 
     for prof in primary_profiles:
         primary_user = prof.user
+        primary_load = workload_map.get(primary_user.id, 0)
         conflict, conflict_msg = has_conflict_of_interest(primary_user, app, author_user)
 
         if not conflict and prof.status == "available":
+            deputy = prof.deputy_user
+            if not prof.is_chair and deputy and deputy.is_active:
+                dep_prof = profile_by_user_id.get(deputy.id)
+                dep_available = dep_prof is None or dep_prof.status == "available"
+                dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
+                dep_load = workload_map.get(deputy.id, 0)
+                if (
+                    dep_available
+                    and not dep_conflict
+                    and deputy.id not in selected_ids
+                    and primary_load - dep_load >= 2
+                ):
+                    selected_ids.add(deputy.id)
+                    reason = (
+                        f"Балансировка нагрузки: {deputy.full_name} (заявок: {dep_load}) "
+                        f"вместо {primary_user.full_name} (заявок: {primary_load})"
+                    )
+                    selected.append({
+                        "expert_id": deputy.id,
+                        "full_name": deputy.full_name,
+                        "role_in_commission": "member",
+                        "replaced_expert_id": primary_user.id,
+                        "replaced_expert_name": primary_user.full_name,
+                        "assignment_reason": reason,
+                        "active_load": dep_load,
+                    })
+                    notes.append(reason)
+                    balanced_by_load = True
+                    continue
+
             if primary_user.id not in selected_ids:
                 selected_ids.add(primary_user.id)
                 selected.append({
@@ -168,7 +219,8 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                     "role_in_commission": "chair" if prof.is_chair else "member",
                     "replaced_expert_id": None,
                     "replaced_expert_name": None,
-                    "assignment_reason": "Основной состав КВЭК",
+                    "assignment_reason": f"Основной состав КВЭК (активных заявок: {primary_load})",
+                    "active_load": primary_load,
                 })
             continue
 
@@ -185,6 +237,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             dep_available = dep_prof is None or dep_prof.status == "available"
             dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
             if dep_available and not dep_conflict and deputy.id not in selected_ids:
+                dep_load = workload_map.get(deputy.id, 0)
                 selected_ids.add(deputy.id)
                 reason = f"Замена {primary_user.full_name}: {reason_prefix}"
                 selected.append({
@@ -194,12 +247,20 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                     "replaced_expert_id": primary_user.id,
                     "replaced_expert_name": primary_user.full_name,
                     "assignment_reason": reason,
+                    "active_load": dep_load,
                 })
-                notes.append(f"Назначен замещающий эксперт: {deputy.full_name}")
+                notes.append(f"Назначен замещающий эксперт: {deputy.full_name} (активных заявок: {dep_load})")
 
-    # Добор до минимального кворума 3 человека, если кто-то не мог быть заменен
+    # Добор до минимального кворума 3 человека с учетом наименьшей текущей нагрузки
     if len(selected) < 3:
-        fallback_pool = route_profiles + [p for p in profiles if p not in route_profiles]
+        other_profiles = [p for p in profiles if p not in route_profiles]
+        fallback_pool = sorted(
+            route_profiles,
+            key=lambda p: (workload_map.get(p.user_id, 0), not p.is_primary, p.user_id),
+        ) + sorted(
+            other_profiles,
+            key=lambda p: (workload_map.get(p.user_id, 0), not p.is_primary, p.user_id),
+        )
         for prof in fallback_pool:
             if len(selected) >= 3:
                 break
@@ -209,6 +270,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             cand_conflict, _ = has_conflict_of_interest(cand, app, author_user)
             if cand_conflict:
                 continue
+            cand_load = workload_map.get(cand.id, 0)
             selected_ids.add(cand.id)
             selected.append({
                 "expert_id": cand.id,
@@ -216,8 +278,12 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                 "role_in_commission": "chair" if prof.is_chair else "member",
                 "replaced_expert_id": None,
                 "replaced_expert_name": None,
-                "assignment_reason": "Добор до минимального состава КВЭК (3 эксперта)",
+                "assignment_reason": f"Добор до минимального состава КВЭК (активных заявок: {cand_load})",
+                "active_load": cand_load,
             })
+
+    if not balanced_by_load:
+        notes.append("Подбор выполнен с учетом текущей нагрузки экспертов.")
 
     return {
         "route": route,

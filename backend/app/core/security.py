@@ -1,7 +1,9 @@
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
+import threading
 import time
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
@@ -9,7 +11,7 @@ from typing import Any
 
 import jwt
 from fastapi import Depends, HTTPException, Request, status
-from sqlalchemy import desc, select
+from sqlalchemy import desc, select, text
 from sqlalchemy.orm import Session
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse
@@ -22,6 +24,43 @@ SESSION_COOKIE_NAME = "sirius_session"
 CSRF_COOKIE_NAME = "sirius_csrf"
 ALGORITHM = "HS256"
 PBKDF2_ITERATIONS = 260_000
+
+_AUDIT_LOCK = threading.Lock()
+
+SAFE_AUDIT_DETAIL_KEYS = {
+    "status",
+    "route",
+    "file_kind",
+    "version",
+    "decision",
+    "role",
+    "is_active",
+    "application_id",
+    "reg_number",
+    "conclusion_reg_number",
+    "checkboxes_count",
+    "members_count",
+    "code",
+    "category",
+    "user_id",
+    "checkboxes",
+}
+
+
+def sanitize_audit_details(details: dict[str, Any] | None) -> dict[str, Any]:
+    if not details or not isinstance(details, dict):
+        return {}
+    clean: dict[str, Any] = {}
+    for k, v in details.items():
+        if k not in SAFE_AUDIT_DETAIL_KEYS:
+            continue
+        if isinstance(v, (bool, int, float)):
+            clean[k] = v
+        elif isinstance(v, str):
+            clean[k] = v[:80]
+        elif isinstance(v, list):
+            clean[k] = [str(item)[:16] for item in v[:20]]
+    return clean
 
 
 def hash_password(password: str) -> str:
@@ -56,8 +95,8 @@ def create_access_token(user: User) -> str:
     now = datetime.now(timezone.utc)
     payload = {
         "sub": str(user.id),
-        "login": user.login,
         "role": user.role,
+        "tv": user.token_version,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=settings.SESSION_TTL_HOURS)).timestamp()),
     }
@@ -74,25 +113,19 @@ def decode_access_token(token: str) -> dict[str, Any]:
         ) from exc
 
 
-def _extract_token(request: Request) -> tuple[str | None, bool]:
-    auth_header = request.headers.get("Authorization")
-    if auth_header and auth_header.lower().startswith("bearer "):
-        return auth_header[7:].strip(), True
-    cookie_token = request.cookies.get(SESSION_COOKIE_NAME)
-    if cookie_token:
-        return cookie_token, False
-    return None, False
+def _extract_token(request: Request) -> str | None:
+    return request.cookies.get(SESSION_COOKIE_NAME)
 
 
 def get_current_user(
     request: Request,
     db: Session = Depends(get_db),
 ) -> User:
-    token, _ = _extract_token(request)
+    token = _extract_token(request)
     if not token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Требуется авторизация через корпоративное SSO.",
+            detail="Требуется авторизация.",
         )
     payload = decode_access_token(token)
     user_id = payload.get("sub")
@@ -107,14 +140,23 @@ def get_current_user(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Учетная запись не найдена или заблокирована.",
         )
+    try:
+        token_tv = int(payload.get("tv", -1))
+    except (TypeError, ValueError):
+        token_tv = -1
+    if token_tv != user.token_version:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Сессия завершена. Выполните вход повторно.",
+        )
     return user
 
 
 def verify_csrf(request: Request) -> None:
     if request.method in ("GET", "HEAD", "OPTIONS"):
         return
-    token, is_bearer = _extract_token(request)
-    if is_bearer or not token:
+    token = _extract_token(request)
+    if not token:
         return
     csrf_cookie = request.cookies.get(CSRF_COOKIE_NAME)
     csrf_header = request.headers.get("X-CSRF-Token")
@@ -159,35 +201,41 @@ def log_audit(
     details: dict[str, Any] | None = None,
     ip_address: str = "",
 ) -> AuditLog:
-    last_entry = db.scalar(select(AuditLog).order_by(desc(AuditLog.id)).limit(1))
-    prev_hash = last_entry.entry_hash if last_entry else ("0" * 64)
+    safe_details = sanitize_audit_details(details)
+    with _AUDIT_LOCK:
+        if db.bind and db.bind.dialect.name == "postgresql":
+            db.execute(text("SELECT pg_advisory_xact_lock(72839104)"))
 
-    ts = datetime.now(timezone.utc)
-    ts_iso = ts.isoformat()
-    user_login = user.login if user else "system"
-    user_role = user.role if user else "system"
-    user_id = user.id if user else None
-    ent_id = str(entity_id) if entity_id is not None else None
-    details_str = json.dumps(details or {}, ensure_ascii=False, sort_keys=True)
-    entry_hash = _compute_audit_hash(
-        ts_iso, user_login, action, entity_type, ent_id, details_str, prev_hash
-    )
+        last_entry = db.scalar(select(AuditLog).order_by(desc(AuditLog.id)).limit(1))
+        prev_hash = last_entry.entry_hash if last_entry else ("0" * 64)
 
-    entry = AuditLog(
-        timestamp=ts,
-        user_id=user_id,
-        user_login=user_login,
-        user_role=user_role,
-        action=action,
-        entity_type=entity_type,
-        entity_id=ent_id,
-        details_json=details_str,
-        ip_address=ip_address,
-        prev_hash=prev_hash,
-        entry_hash=entry_hash,
-    )
-    db.add(entry)
-    return entry
+        ts = datetime.now(timezone.utc)
+        ts_iso = ts.isoformat()
+        user_login = user.login if user else "system"
+        user_role = user.role if user else "system"
+        user_id = user.id if user else None
+        ent_id = str(entity_id) if entity_id is not None else None
+        details_str = json.dumps(safe_details, ensure_ascii=False, sort_keys=True)
+        entry_hash = _compute_audit_hash(
+            ts_iso, user_login, action, entity_type, ent_id, details_str, prev_hash
+        )
+
+        entry = AuditLog(
+            timestamp=ts,
+            user_id=user_id,
+            user_login=user_login,
+            user_role=user_role,
+            action=action,
+            entity_type=entity_type,
+            entity_id=ent_id,
+            details_json=details_str,
+            ip_address=ip_address,
+            prev_hash=prev_hash,
+            entry_hash=entry_hash,
+        )
+        db.add(entry)
+        db.flush()
+        return entry
 
 
 def verify_audit_chain(db: Session) -> bool:
@@ -214,21 +262,76 @@ def verify_audit_chain(db: Session) -> bool:
     return True
 
 
+_BUCKET_LIMITS: dict[str, int] = {
+    "auth": 20,
+    "upload": 30,
+    "docgen": 20,
+    "default": 300,
+}
+
+
+def _classify_request(method: str, path: str) -> str:
+    if method == "POST" and path in ("/auth/login", "/auth/register", "/auth/change-password"):
+        return "auth"
+    if method == "POST" and path.startswith("/applications/") and path.endswith("/files"):
+        return "upload"
+    if method == "POST" and (
+        path.endswith("/generate-author-ref")
+        or path.endswith("/conclusion")
+        or path.endswith("/approve")
+    ):
+        return "docgen"
+    return "default"
+
+
+def resolve_client_ip(request: Request) -> str:
+    peer_ip = request.client.host if request.client else "unknown"
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+        is_trusted_proxy = addr.is_private or addr.is_loopback
+    except ValueError:
+        is_trusted_proxy = False
+    if is_trusted_proxy:
+        forwarded = request.headers.get("X-Real-IP")
+        if forwarded:
+            return forwarded.strip()[:64]
+    return peer_ip
+
+
 class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
     def __init__(self, app: Any, max_requests: int = 300, window_seconds: int = 60) -> None:
         super().__init__(app)
-        self.max_requests = max_requests
         self.window_seconds = window_seconds
-        self._buckets: dict[str, deque[float]] = defaultdict(deque)
+        self._buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._limits = {**_BUCKET_LIMITS, "default": max_requests}
+        self._last_cleanup = time.monotonic()
+
+    def _cleanup_buckets(self, now: float) -> None:
+        if now - self._last_cleanup < self.window_seconds and len(self._buckets) <= 1000:
+            return
+        stale_keys = [
+            k
+            for k, q in self._buckets.items()
+            if not q or now - q[-1] > self.window_seconds
+        ]
+        for k in stale_keys:
+            del self._buckets[k]
+        self._last_cleanup = now
 
     async def dispatch(self, request: Request, call_next: Any):
-        client_ip = request.client.host if request.client else "unknown"
-        if request.url.path != "/health" and client_ip != "testclient":
+        client_ip = resolve_client_ip(request)
+        test_rl = request.headers.get("X-Test-RateLimit") == "1"
+        bypass_for_tests = (settings.APP_ENV == "test") and not test_rl
+        if request.url.path != "/health" and not bypass_for_tests:
+            bucket_name = _classify_request(request.method, request.url.path)
+            limit = self._limits.get(bucket_name, 300)
+            key = (client_ip, bucket_name)
             now = time.monotonic()
-            bucket = self._buckets[client_ip]
+            self._cleanup_buckets(now)
+            bucket = self._buckets[key]
             while bucket and now - bucket[0] > self.window_seconds:
                 bucket.popleft()
-            if len(bucket) >= self.max_requests:
+            if len(bucket) >= limit:
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Превышен лимит частоты запросов. Повторите позже."},

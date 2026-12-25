@@ -41,7 +41,7 @@ export const EXPERT_STATUS_LABELS: Record<string, string> = {
   available: 'Доступен',
   vacation: 'Отпуск',
   business_trip: 'Командировка',
-  sick_leave: 'На больничном',
+  sick_leave: 'Больничный',
   inactive: 'Неактивен',
 };
 
@@ -102,7 +102,9 @@ export interface CommissionMemberInfo {
   id: number;
   expert_id: number;
   expert_name: string;
+  expert_login?: string;
   expert_position: string;
+  expert_department?: string;
   role_in_commission: string;
   replaced_expert_id: number | null;
   replaced_expert_name: string | null;
@@ -117,6 +119,15 @@ export interface ExpertReviewInfo {
   motivated_opinion: string;
   decision: string;
   signed_at: string;
+}
+
+export interface ExpertReviewStatusInfo {
+  expert_id: number;
+  expert_name: string;
+  role_in_commission: string;
+  reviewed: boolean;
+  decision: string | null;
+  signed_at: string | null;
 }
 
 export interface ApplicationSummary {
@@ -143,6 +154,8 @@ export interface ApplicationSummary {
   secretary_comment: string | null;
   conclusion_reg_number: string | null;
   created_at: string;
+  expert_statuses?: ExpertReviewStatusInfo[];
+  my_reviewed?: boolean;
 }
 
 export interface ApplicationDetail extends ApplicationSummary {
@@ -199,4 +212,16 @@ export interface AuditLogEntry {
   details: Record<string, unknown>;
   ip_address: string;
   entry_hash: string;
+}
+
+export interface AdminApplicationItem {
+  id: number;
+  reg_number: string | null;
+  title: string;
+  author_name: string | null;
+  direction: string;
+  route: string;
+  status: ApplicationStatus;
+  publication_date: string;
+  created_at: string;
 }

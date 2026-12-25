@@ -2,6 +2,9 @@ import { FormEvent, useCallback, useEffect, useState } from 'react';
 import {
   createAdminUser,
   createDirectoryEntry,
+  deleteAdminApplication,
+  deleteAdminUser,
+  fetchAdminApplications,
   fetchAdminUsers,
   fetchAuditLog,
   fetchDirectories,
@@ -11,7 +14,11 @@ import {
   updateAdminUser,
   updateExpertStatus,
 } from '../api/applications';
+import { ConfirmDialog } from '../components/ConfirmDialog';
+import { StatusBadge } from '../components/StatusBadge';
 import {
+  APPLICATION_STATUS_LABELS,
+  AdminApplicationItem,
   AuditLogEntry,
   DirectoryItemInfo,
   EXPERT_STATUS_LABELS,
@@ -31,10 +38,14 @@ const DIR_CATEGORY_LABELS: Record<string, string> = {
 };
 
 export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
-  const [tab, setTab] = useState<'users' | 'experts' | 'directories' | 'audit'>('users');
+  const [tab, setTab] = useState<'users' | 'experts' | 'applications' | 'directories' | 'audit'>('users');
   const [users, setUsers] = useState<UserInfo[]>([]);
   const [userSearch, setUserSearch] = useState('');
+  const [roleFilter, setRoleFilter] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
+  const [adminApps, setAdminApps] = useState<AdminApplicationItem[]>([]);
+  const [appSearch, setAppSearch] = useState('');
+  const [appStatusFilter, setAppStatusFilter] = useState('');
   const [directories, setDirectories] = useState<DirectoryItemInfo[]>([]);
   const [auditItems, setAuditItems] = useState<AuditLogEntry[]>([]);
   const [chainValid, setChainValid] = useState(true);
@@ -43,9 +54,17 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [auditUserFilter, setAuditUserFilter] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
+  const [confirmBusy, setConfirmBusy] = useState(false);
 
   const [newLogin, setNewLogin] = useState('');
-  const [newPassword, setNewPassword] = useState('Sirius2026!');
+  const [newPassword, setNewPassword] = useState('');
   const [newFullName, setNewFullName] = useState('');
   const [newRole, setNewRole] = useState<UserRole>('author');
   const [newDept, setNewDept] = useState('');
@@ -58,9 +77,16 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
     setError(null);
     try {
       if (tab === 'users') {
-        setUsers(await fetchAdminUsers(userSearch || undefined));
+        setUsers(await fetchAdminUsers(userSearch || undefined, roleFilter || undefined));
       } else if (tab === 'experts') {
         setExperts(await fetchExperts());
+      } else if (tab === 'applications') {
+        setAdminApps(
+          await fetchAdminApplications({
+            search: appSearch || undefined,
+            status: appStatusFilter || undefined,
+          })
+        );
       } else if (tab === 'directories') {
         setDirectories(await fetchDirectories());
       } else {
@@ -75,7 +101,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки раздела');
     }
-  }, [tab, userSearch, auditRoleFilter, auditActionFilter, auditUserFilter]);
+  }, [tab, userSearch, roleFilter, appSearch, appStatusFilter, auditRoleFilter, auditActionFilter, auditUserFilter]);
 
   useEffect(() => {
     void loadTab();
@@ -139,6 +165,9 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
             <button type="button" className={`tab${tab === 'experts' ? ' tab--active' : ''}`} onClick={() => setTab('experts')}>
               Реестр экспертов
             </button>
+            <button type="button" className={`tab${tab === 'applications' ? ' tab--active' : ''}`} onClick={() => setTab('applications')}>
+              Заявки
+            </button>
             <button type="button" className={`tab${tab === 'directories' ? ' tab--active' : ''}`} onClick={() => setTab('directories')}>
               Справочники и шаблоны
             </button>
@@ -160,6 +189,19 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                 value={userSearch}
                 onChange={(e) => setUserSearch(e.target.value)}
               />
+              <select
+                className="input"
+                aria-label="Фильтр по роли"
+                value={roleFilter}
+                onChange={(e) => setRoleFilter(e.target.value)}
+              >
+                <option value="">Все роли</option>
+                {Object.entries(ROLE_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
             </div>
 
             <form onSubmit={handleCreateUser} className="filters-bar">
@@ -184,18 +226,29 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                       <div className="table-row__title">
                         {u.full_name} {isSelf && <span className="muted-sm">(вы)</span>}
                       </div>
-                      <div className="muted-sm">{u.login} · {u.department || '—'}</div>
+                      <div className="muted-sm">
+                        {u.login} · {ROLE_LABELS[u.role]} · {u.department || '—'}
+                        {!u.is_active ? ' · Заблокирован' : ''}
+                      </div>
                     </div>
                     <div className="file-list__actions">
                       <select
                         className="input input--sm"
                         value={u.role}
                         disabled={isSelf}
-                        onChange={(e) =>
-                          void updateAdminUser(u.id, { role: e.target.value })
-                            .then(() => loadTab())
-                            .catch((err) => setError(err instanceof Error ? err.message : 'Ошибка'))
-                        }
+                        onChange={(e) => {
+                          const nextRole = e.target.value as UserRole;
+                          setConfirmState({
+                            title: 'Изменить роль пользователя?',
+                            message: `Назначить пользователю ${u.full_name} роль «${ROLE_LABELS[nextRole]}»? Активные сессии пользователя будут завершены.`,
+                            confirmLabel: 'Сменить роль',
+                            onConfirm: async () => {
+                              await updateAdminUser(u.id, { role: nextRole });
+                              setInfoMsg(`Роль пользователя ${u.full_name} изменена.`);
+                              await loadTab();
+                            },
+                          });
+                        }}
                       >
                         {Object.entries(ROLE_LABELS).map(([k, v]) => (
                           <option key={k} value={k}>{v}</option>
@@ -206,12 +259,46 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                         className="btn btn--secondary btn--sm"
                         disabled={isSelf}
                         onClick={() =>
-                          void updateAdminUser(u.id, { is_active: !u.is_active })
-                            .then(() => loadTab())
-                            .catch((err) => setError(err instanceof Error ? err.message : 'Ошибка'))
+                          setConfirmState({
+                            title: u.is_active ? 'Заблокировать учетную запись?' : 'Разблокировать учетную запись?',
+                            message: u.is_active
+                              ? `Пользователь ${u.full_name} (${u.login}) потеряет доступ к системе, а его активные сессии будут завершены.`
+                              : `Восстановить доступ пользователя ${u.full_name} (${u.login}) к системе?`,
+                            confirmLabel: u.is_active ? 'Заблокировать' : 'Разблокировать',
+                            danger: u.is_active,
+                            onConfirm: async () => {
+                              await updateAdminUser(u.id, { is_active: !u.is_active });
+                              setInfoMsg(
+                                u.is_active
+                                  ? `Пользователь ${u.full_name} заблокирован.`
+                                  : `Пользователь ${u.full_name} разблокирован.`
+                              );
+                              await loadTab();
+                            },
+                          })
                         }
                       >
                         {u.is_active ? 'Заблокировать' : 'Разблокировать'}
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        disabled={isSelf}
+                        onClick={() =>
+                          setConfirmState({
+                            title: 'Удалить учетную запись?',
+                            message: `Учетная запись ${u.full_name} (${u.login}) будет удалена безвозвратно. Для пользователей с заявками, файлами или подписанными заключениями используйте блокировку.`,
+                            confirmLabel: 'Удалить',
+                            danger: true,
+                            onConfirm: async () => {
+                              await deleteAdminUser(u.id);
+                              setInfoMsg(`Учетная запись ${u.full_name} удалена.`);
+                              await loadTab();
+                            },
+                          })
+                        }
+                      >
+                        Удалить
                       </button>
                     </div>
                   </div>
@@ -286,6 +373,74 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                 </div>
               </div>
             ))}
+          </div>
+        )}
+
+        {tab === 'applications' && (
+          <div>
+            <p className="muted-sm" style={{ marginTop: 0 }}>
+              Отображаются только метаданные заявок (без доступа к текстам материалов, файлам и мнениям экспертов). Удаление безвозвратно стирает заявку и приложенные файлы.
+            </p>
+            <div className="filters-bar">
+              <input
+                className="input"
+                placeholder="Поиск по названию, номеру или автору…"
+                value={appSearch}
+                onChange={(e) => setAppSearch(e.target.value)}
+              />
+              <select
+                className="input"
+                aria-label="Фильтр по статусу заявки"
+                value={appStatusFilter}
+                onChange={(e) => setAppStatusFilter(e.target.value)}
+              >
+                <option value="">Все статусы</option>
+                {Object.entries(APPLICATION_STATUS_LABELS).map(([k, v]) => (
+                  <option key={k} value={k}>
+                    {v}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {adminApps.length === 0 ? (
+              <div className="app-state">Заявки не найдены.</div>
+            ) : (
+              <div className="table-list">
+                {adminApps.map((app) => (
+                  <div key={app.id} className="table-row">
+                    <div className="table-row__main">
+                      <div className="table-row__title">{app.title}</div>
+                      <div className="muted-sm">
+                        {app.reg_number || `ID ${app.id}`} · Автор: {app.author_name || '—'} · {app.direction} (Маршрут {app.route}) · Публикация: {app.publication_date}
+                      </div>
+                    </div>
+                    <div className="file-list__actions">
+                      <StatusBadge status={app.status} />
+                      <button
+                        type="button"
+                        className="btn btn--danger btn--sm"
+                        onClick={() =>
+                          setConfirmState({
+                            title: 'Удалить заявку безвозвратно?',
+                            message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) и все приложенные к ней файлы, назначения и заключения будут полностью удалены.`,
+                            confirmLabel: 'Удалить заявку',
+                            danger: true,
+                            onConfirm: async () => {
+                              await deleteAdminApplication(app.id);
+                              setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} удалена.`);
+                              await loadTab();
+                            },
+                          })
+                        }
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -374,6 +529,30 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
           </div>
         )}
       </section>
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Подтвердить'}
+        danger={confirmState?.danger}
+        busy={confirmBusy}
+        onCancel={() => {
+          if (!confirmBusy) setConfirmState(null);
+        }}
+        onConfirm={() => {
+          if (!confirmState) return;
+          setConfirmBusy(true);
+          setError(null);
+          void confirmState
+            .onConfirm()
+            .then(() => setConfirmState(null))
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : 'Ошибка выполнения операции');
+              setConfirmState(null);
+            })
+            .finally(() => setConfirmBusy(false));
+        }}
+      />
     </div>
   );
 }

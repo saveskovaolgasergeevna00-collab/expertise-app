@@ -1,13 +1,36 @@
 import os
-import secrets
 from pathlib import Path
+
+_PLACEHOLDER_MARKERS = (
+    "change_me",
+    "local_dev",
+    "secret_key",
+    "default",
+    "example",
+)
+
+
+def _load_validated_secret_key() -> str:
+    raw = (os.getenv("SECRET_KEY") or "").strip()
+    is_test = bool(os.getenv("PYTEST_CURRENT_TEST")) or os.getenv("APP_ENV") == "test"
+    if len(raw) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be set to a unique random value of at least 32 characters."
+        )
+    if not is_test and any(marker in raw.lower() for marker in _PLACEHOLDER_MARKERS):
+        raise RuntimeError(
+            "SECRET_KEY must not use a predictable placeholder or example value."
+        )
+    return raw
 
 
 class Settings:
     def __init__(self) -> None:
+        self.APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
         self.DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./dev.db")
-        self.SECRET_KEY: str = os.getenv("SECRET_KEY") or secrets.token_hex(32)
-        self.SESSION_TTL_HOURS: int = int(os.getenv("SESSION_TTL_HOURS", "12"))
+        self.SECRET_KEY: str = _load_validated_secret_key()
+        self.SESSION_TTL_HOURS: int = int(os.getenv("SESSION_TTL_HOURS", "4"))
+        self.DEMO_MODE: bool = os.getenv("DEMO_MODE", "false").lower() == "true"
 
         raw_origins = os.getenv(
             "CORS_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"
@@ -31,7 +54,7 @@ class Settings:
         self.MAX_UPLOAD_BYTES: int = self.MAX_UPLOAD_MB * 1024 * 1024
 
         self.COOKIE_SECURE: bool = (
-            os.getenv("COOKIE_SECURE", "false").lower() == "true"
+            os.getenv("COOKIE_SECURE", "true").lower() == "true"
         )
 
 

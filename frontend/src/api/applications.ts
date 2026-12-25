@@ -1,5 +1,6 @@
 import { apiFetch, getApiUrl } from './client';
 import {
+  AdminApplicationItem,
   ApplicationDetail,
   ApplicationSummary,
   AuditLogEntry,
@@ -81,7 +82,7 @@ export async function fetchApplications(params?: {
   search?: string;
   critical_only?: boolean;
   archived_only?: boolean;
-  my_own?: boolean;
+  scope?: 'mine' | 'assigned';
 }): Promise<ApplicationSummary[]> {
   const sp = new URLSearchParams();
   if (params?.status) sp.set('status', params.status);
@@ -89,6 +90,7 @@ export async function fetchApplications(params?: {
   if (params?.search) sp.set('search', params.search);
   if (params?.critical_only) sp.set('critical_only', 'true');
   if (params?.archived_only) sp.set('archived_only', 'true');
+  if (params?.scope) sp.set('scope', params.scope);
   const q = sp.toString() ? `?${sp.toString()}` : '';
   return apiFetch<ApplicationSummary[]>(`/applications${q}`);
 }
@@ -125,11 +127,18 @@ export async function createApplication(
 export async function uploadApplicationFile(
   appId: number,
   fileKind: string,
-  file: File
+  file: File,
+  options?: { displayName?: string; autoRename?: boolean }
 ): Promise<{ id: number; original_filename: string; version: number }> {
   const form = new FormData();
   form.append('file_kind', fileKind);
   form.append('file', file);
+  if (options?.displayName && options.displayName.trim()) {
+    form.append('display_name', options.displayName.trim());
+  }
+  if (options?.autoRename) {
+    form.append('auto_rename', 'true');
+  }
   return apiFetch(`/applications/${appId}/files`, {
     method: 'POST',
     body: form,
@@ -320,8 +329,14 @@ export async function updateExpertStatus(
   });
 }
 
-export async function fetchAdminUsers(search?: string): Promise<UserInfo[]> {
-  const q = search ? `?search=${encodeURIComponent(search)}` : '';
+export async function fetchAdminUsers(
+  search?: string,
+  role?: string
+): Promise<UserInfo[]> {
+  const sp = new URLSearchParams();
+  if (search) sp.set('search', search);
+  if (role) sp.set('role', role);
+  const q = sp.toString() ? `?${sp.toString()}` : '';
   return apiFetch<UserInfo[]>(`/admin/users${q}`);
 }
 
@@ -346,6 +361,12 @@ export async function updateAdminUser(
   await apiFetch(`/admin/users/${userId}`, {
     method: 'PATCH',
     body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminUser(userId: number): Promise<void> {
+  await apiFetch(`/admin/users/${userId}`, {
+    method: 'DELETE',
   });
 }
 
@@ -385,4 +406,23 @@ export async function fetchAuditLog(params?: {
 
 export function getAuditExportUrl(): string {
   return getApiUrl('/admin/audit/export');
+}
+
+export async function fetchAdminApplications(params?: {
+  search?: string;
+  status?: string;
+}): Promise<AdminApplicationItem[]> {
+  const sp = new URLSearchParams();
+  if (params?.search) sp.set('search', params.search);
+  if (params?.status) sp.set('status', params.status);
+  const q = sp.toString() ? `?${sp.toString()}` : '';
+  return apiFetch<AdminApplicationItem[]>(`/admin/applications${q}`);
+}
+
+export async function deleteAdminApplication(
+  appId: number
+): Promise<{ status: string; id: number }> {
+  return apiFetch<{ status: string; id: number }>(`/admin/applications/${appId}`, {
+    method: 'DELETE',
+  });
 }

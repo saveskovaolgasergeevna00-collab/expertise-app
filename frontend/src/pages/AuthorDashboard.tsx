@@ -30,6 +30,8 @@ export function AuthorDashboard({
 }) {
   const [showWizard, setShowWizard] = useState(initialShowWizard);
   const [filter, setFilter] = useState<AuthorFilter>('all');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'nearest' | 'farthest' | 'newest'>('nearest');
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
   const [directions, setDirections] = useState<DirectoryItemInfo[]>([]);
   const [materialTypes, setMaterialTypes] = useState<DirectoryItemInfo[]>([]);
@@ -46,7 +48,7 @@ export function AuthorDashboard({
     setError(null);
     try {
       const [apps, dirs] = await Promise.all([
-        fetchApplications({ my_own: true }),
+        fetchApplications(user.role === 'author' ? undefined : { scope: 'mine' }),
         fetchDirectories(),
       ]);
       setApplications(apps);
@@ -74,12 +76,26 @@ export function AuthorDashboard({
   }, [applications]);
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return applications;
-    if (filter === 'draft') return applications.filter((a) => a.status === 'draft');
-    if (filter === 'in_work') return applications.filter((a) => IN_WORK_STATUSES.has(a.status));
-    if (filter === 'returned') return applications.filter((a) => a.status === 'returned');
-    return applications.filter((a) => DONE_STATUSES.has(a.status));
-  }, [applications, filter]);
+    const q = search.trim().toLowerCase();
+    const list = applications.filter((a) => {
+      if (filter === 'draft' && a.status !== 'draft') return false;
+      if (filter === 'in_work' && !IN_WORK_STATUSES.has(a.status)) return false;
+      if (filter === 'returned' && a.status !== 'returned') return false;
+      if (filter === 'done' && !DONE_STATUSES.has(a.status)) return false;
+      if (q) {
+        const hit =
+          a.title.toLowerCase().includes(q) ||
+          (a.reg_number && a.reg_number.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'newest') return b.id - a.id;
+      const cmp = a.publication_date.localeCompare(b.publication_date);
+      return sortBy === 'nearest' ? cmp : -cmp;
+    });
+  }, [applications, filter, search, sortBy]);
 
   return (
     <div className="dashboard">
@@ -153,6 +169,25 @@ export function AuthorDashboard({
             <button type="button" className="btn btn--secondary btn--sm" onClick={() => void loadData()}>
               Обновить
             </button>
+          </div>
+
+          <div className="filters-bar">
+            <input
+              className="input"
+              placeholder="Поиск по названию или номеру заявки…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+            <select
+              className="input"
+              aria-label="Сортировка"
+              value={sortBy}
+              onChange={(e) => setSortBy(e.target.value as 'nearest' | 'farthest' | 'newest')}
+            >
+              <option value="nearest">Ближайший срок публикации</option>
+              <option value="farthest">Поздний срок публикации</option>
+              <option value="newest">Сначала новые заявки</option>
+            </select>
           </div>
 
           {error && <div className="alert alert--error">{error}</div>}

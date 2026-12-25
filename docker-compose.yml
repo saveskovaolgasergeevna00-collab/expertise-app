@@ -6,16 +6,43 @@ services:
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ekspertiza}
       POSTGRES_USER: ${POSTGRES_USER:-ekspertiza}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me_local_dev}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-ekspertiza_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
     ports:
       - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./backend/db/init-roles.sh:/docker-entrypoint-initdb.d/01-init-roles.sh:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ekspertiza} -d ${POSTGRES_DB:-ekspertiza}"]
       interval: 5s
       timeout: 5s
       retries: 10
+
+  db-init:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-ekspertiza_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-ekspertiza}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-ekspertiza_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      UPLOAD_DIR: /app/uploads
+      SEED_DATA_DIR: /app/seed_data
+      DEMO_MODE: ${DEMO_MODE:-false}
+      BOOTSTRAP_ADMIN_LOGIN: ${BOOTSTRAP_ADMIN_LOGIN:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes:
+      - backend_uploads:/app/uploads
+      - ./docs/test-data:/app/seed_data:ro
 
   backend:
     build:
@@ -28,15 +55,16 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    ports:
-      - "8000:8000"
+      db-init:
+        condition: service_completed_successfully
     environment:
-      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-ekspertiza}:${POSTGRES_PASSWORD:-change_me_local_dev}@db:5432/${POSTGRES_DB:-ekspertiza}
-      SECRET_KEY: ${SECRET_KEY:-local_dev_secret_key_change_in_prod}
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-ekspertiza_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       UPLOAD_DIR: /app/uploads
       SEED_DATA_DIR: /app/seed_data
-      COOKIE_SECURE: "false"
+      DEMO_MODE: ${DEMO_MODE:-false}
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
     volumes:
       - backend_uploads:/app/uploads
       - ./docs/test-data:/app/seed_data:ro

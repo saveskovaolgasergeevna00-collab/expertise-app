@@ -7,19 +7,15 @@ from sqlalchemy.orm import Session
 
 from app.api import admin, applications, auth
 from app.core.config import settings
-from app.core.database import Base, SessionLocal, engine, get_db
+from app.core.database import get_db
 from app.core.security import SecurityAndRateLimitMiddleware
-from app.core.seed import seed_database
+from app.migrate import run_migrations_and_seed
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    Base.metadata.create_all(bind=engine)
-    db = SessionLocal()
-    try:
-        seed_database(db)
-    finally:
-        db.close()
+    if settings.DATABASE_URL.startswith("sqlite"):
+        run_migrations_and_seed()
     yield
 
 
@@ -27,6 +23,9 @@ app = FastAPI(
     title="Экспертиза-Сириус API",
     version="1.0.0",
     lifespan=lifespan,
+    docs_url="/docs" if settings.DEMO_MODE else None,
+    redoc_url="/redoc" if settings.DEMO_MODE else None,
+    openapi_url="/openapi.json" if settings.DEMO_MODE else None,
 )
 
 app.add_middleware(SecurityAndRateLimitMiddleware, max_requests=300, window_seconds=60)
@@ -34,8 +33,8 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.CORS_ORIGINS,
     allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Content-Type", "X-CSRF-Token"],
 )
 
 

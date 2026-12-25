@@ -3,6 +3,7 @@ import io
 import json
 from datetime import datetime
 from pathlib import Path
+from xml.sax.saxutils import escape as xml_escape
 
 from docx import Document
 from docx.enum.text import WD_ALIGN_PARAGRAPH
@@ -27,14 +28,6 @@ CHECKBOX_FORMULATIONS: dict[str, str] = {
 
 _FONT_REGISTERED = False
 
-
-def format_initials(full_name: str) -> str:
-    parts = [p for p in (full_name or "").strip().split() if p]
-    if len(parts) >= 3 and len(parts[1]) > 1:
-        return f"{parts[0]} {parts[1][0]}.{parts[2][0]}."
-    if len(parts) == 2 and len(parts[1]) > 1:
-        return f"{parts[0]} {parts[1][0]}."
-    return full_name
 
 def _ensure_cyrillic_fonts() -> tuple[str, str]:
     global _FONT_REGISTERED
@@ -130,13 +123,28 @@ def assemble_conclusion_text(
     return decision, "\n".join(lines)
 
 
+def format_initials(full_name: str) -> str:
+    """Преобразует 'Карабельский Александр Владимирович' -> 'Карабельский А.В.' для официальных документов."""
+    cleaned = " ".join(full_name.replace(",", " ").split())
+    parts = cleaned.split()
+    if len(parts) < 2:
+        return cleaned
+    surname = parts[0]
+    rest = parts[1:3]
+    # Если уже переданы инициалы (например 'А.В.') — оставляем как есть
+    if all(len(p.rstrip(".")) <= 2 for p in rest):
+        return f"{surname} {' '.join(rest)}"
+    initials = "".join(f"{p[0].upper()}." for p in rest if p)
+    return f"{surname} {initials}"
+
+
 def _format_coauthors(app: Application, author_user: User) -> str:
     try:
         coauthors = json.loads(app.coauthors_json or "[]")
     except json.JSONDecodeError:
         coauthors = []
     if coauthors:
-        return ", ".join(str(c) for c in coauthors)
+        return ", ".join(format_initials(str(c)) for c in coauthors)
     return format_initials(author_user.full_name)
 
 
@@ -192,13 +200,17 @@ def generate_author_reference_docx(
     )
     if app.is_student_work:
         sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель (требуется подпись)"
-        doc.add_paragraph(f"Научный руководитель (для обучающихся): {sup}")
+        doc.add_paragraph(f"Научный руководитель (для обучающихся): {format_initials(sup)}")
 
     doc.add_paragraph(f"Дата: «{signed_at.strftime('%d')}» {signed_at.strftime('%m.%Y')} г.")
 
     buf = io.BytesIO()
     doc.save(buf)
     return buf.getvalue()
+
+
+def _xml(val: object) -> str:
+    return xml_escape("" if val is None else str(val))
 
 
 def generate_author_reference_pdf(
@@ -212,7 +224,7 @@ def generate_author_reference_pdf(
     right = ParagraphStyle("RusRight", parent=normal, alignment=2, fontSize=9.5, leading=13)
     center_bold = ParagraphStyle("RusTitle", parent=normal, alignment=1, fontName=font_bold, fontSize=13, spaceAfter=12)
 
-    authors_line = _format_coauthors(app, author_user)
+    authors_line = _xml(_format_coauthors(app, author_user))
     story = [
         Paragraph(
             "Приложение № 1<br/>к положению о проведении экспертизы материалов,<br/>"
@@ -224,9 +236,9 @@ def generate_author_reference_pdf(
         Paragraph(f"Я, {authors_line},", normal),
         Spacer(1, 6),
         Paragraph(
-            f"автор(ы) материала ({app.material_type}): «{app.title}» в количестве {app.pages_count} листов, "
+            f"автор(ы) материала ({_xml(app.material_type)}): «{_xml(app.title)}» в количестве {app.pages_count} листов, "
             f"подтверждаю, что в представленных материалах, предназначенных для опубликования в "
-            f"«{app.publication_place or 'указанном издании'}», не содержится сведений, составляющих "
+            f"«{_xml(app.publication_place or 'указанном издании')}», не содержится сведений, составляющих "
             "государственную тайну, служебную или коммерческую тайну, препятствующих открытой публикации.",
             normal,
         ),
@@ -250,14 +262,14 @@ def generate_author_reference_pdf(
         ),
         Spacer(1, 12),
         Paragraph(
-            f"Автор: {format_initials(author_user.full_name)} (подписано в системе {signed_at.strftime('%d.%m.%Y %H:%M UTC')})",
+            f"Автор: {_xml(format_initials(author_user.full_name))} (подписано в системе {signed_at.strftime('%d.%m.%Y %H:%M UTC')})",
             normal,
         ),
     ]
     if app.is_student_work:
         sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель"
         story.append(Spacer(1, 6))
-        story.append(Paragraph(f"Научный руководитель: {sup}", normal))
+        story.append(Paragraph(f"Научный руководитель: {_xml(format_initials(sup))}", normal))
 
     story.append(Spacer(1, 10))
     story.append(Paragraph(f"Дата: {signed_at.strftime('%d.%m.%Y')}", normal))
@@ -282,7 +294,7 @@ def generate_conclusion_docx(
     p_app.add_run(
         "УТВЕРЖДАЮ\n"
         f"Председатель КВЭК АНОО ВО «Университет «Сириус»\n"
-        f"{app.chair_signed_by or 'Денисенко Н.Д.'}\n"
+        f"{format_initials(app.chair_signed_by) if app.chair_signed_by else 'Денисенко Н.Д.'}\n"
         f"{app.chair_signed_at.strftime('%d.%m.%Y %H:%M UTC') if app.chair_signed_at else 'На утверждении'}"
     )
 
@@ -348,26 +360,26 @@ def generate_conclusion_pdf(
     story = [
         Paragraph(
             f"УТВЕРЖДАЮ<br/>Председатель КВЭК АНОО ВО «Университет «Сириус»<br/>"
-            f"{app.chair_signed_by or 'Денисенко Н.Д.'}<br/>{chair_line}",
+            f"{_xml(format_initials(app.chair_signed_by) if app.chair_signed_by else 'Денисенко Н.Д.')}<br/>{_xml(chair_line)}",
             right,
         ),
         Spacer(1, 10),
-        Paragraph(f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {reg_num}", center_bold),
+        Paragraph(f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {_xml(reg_num)}", center_bold),
         Paragraph(
             f"Комиссия по экспортному контролю (КВЭК), действующая на основании приказа от 01.10.2026 № 1557-ОД-У, "
-            f"рассмотрела от {reg_date} материал ({app.material_type}): «{app.title}».",
+            f"рассмотрела от {_xml(reg_date)} материал ({_xml(app.material_type)}): «{_xml(app.title)}».",
             normal,
         ),
         Spacer(1, 4),
-        Paragraph(f"Автор(ы): {_format_coauthors(app, author_user)}", normal),
-        Paragraph(f"Направление: {app.direction} (Маршрут {app.route})", normal),
-        Paragraph(f"Место публикации: {app.publication_place or 'Не указано'}", normal),
+        Paragraph(f"Автор(ы): {_xml(_format_coauthors(app, author_user))}", normal),
+        Paragraph(f"Направление: {_xml(app.direction)} (Маршрут {_xml(app.route)})", normal),
+        Paragraph(f"Место публикации: {_xml(app.publication_place or 'Не указано')}", normal),
         Spacer(1, 8),
     ]
 
     for line in (app.conclusion_text or "").splitlines():
         if line.strip():
-            story.append(Paragraph(line, normal))
+            story.append(Paragraph(_xml(line), normal))
         else:
             story.append(Spacer(1, 4))
 
@@ -381,7 +393,7 @@ def generate_conclusion_pdf(
             if rev
             else "ожидает подписи"
         )
-        story.append(Paragraph(f"- {format_initials(member.full_name)} ({member.position or 'Член КВЭК'}): {stamp}", normal))
+        story.append(Paragraph(f"- {_xml(format_initials(member.full_name))} ({_xml(member.position or 'Член КВЭК')}): {_xml(stamp)}", normal))
 
     story.append(Spacer(1, 8))
     story.append(

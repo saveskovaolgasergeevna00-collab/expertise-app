@@ -87,6 +87,10 @@ export function ProfilePage({
       setPassErr('Новый пароль должен содержать не менее 8 символов.');
       return;
     }
+    if (newPassword === currentPassword) {
+      setPassErr('Новый пароль должен отличаться от текущего.');
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setPassErr('Новые пароли не совпадают.');
       return;
@@ -127,7 +131,9 @@ export function ProfilePage({
                 <input className="input" value={user.login} disabled />
               </div>
               <div className="field field--full">
-                <label className="field-label">ФИО *</label>
+                <label className="field-label">
+                  ФИО <span className="required-star">*</span>
+                </label>
                 <input
                   className="input"
                   value={fullName}
@@ -257,7 +263,7 @@ export function ProfilePage({
               {passErr && <div className="alert alert--error">{passErr}</div>}
               {passMsg && <div className="alert alert--ok">{passMsg}</div>}
               <div className="panel__actions">
-                <button type="submit" className="btn btn--secondary" disabled={passBusy}>
+                <button type="submit" className="btn btn--primary" disabled={passBusy}>
                   {passBusy ? 'Обновление…' : 'Сменить пароль'}
                 </button>
               </div>

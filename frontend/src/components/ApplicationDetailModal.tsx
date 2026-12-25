@@ -1,25 +1,3 @@
-
-const deleteAppFile = async (appId: number, fileId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/files/${fileId}`, {
-    method: 'DELETE',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Не удалось удалить файл');
-  return res.json();
-};
-
-const runAiRiskCheck = async (appId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/ai-check`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Ошибка ИИ-анализа');
-  return res.json();
-};
 import { useEffect, useState } from 'react';
 import {
   acceptApplication,
@@ -45,12 +23,14 @@ import {
 } from '../api/applications';
 import {
   ApplicationDetail,
-  ApplicationStatus,
   CHECKBOX_OPTIONS,
   DirectoryItemInfo,
+  EXPERT_STATUS_LABELS,
   ExpertRegistryItem,
   UserInfo,
 } from '../types/domain';
+import { ConfirmDialog } from './ConfirmDialog';
+import { ExpertStatusesBar } from './ExpertStatusesBar';
 import { ProtectedDocumentViewer } from './ProtectedDocumentViewer';
 import { StatusBadge } from './StatusBadge';
 
@@ -65,42 +45,7 @@ const FILE_KIND_LABELS: Record<string, string> = {
   conclusion_docx: 'Экспертное заключение (DOCX)',
 };
 
-const WORKFLOW_STAGES: Array<{ key: string; label: string }> = [
-  { key: 'pending', label: '1. Подача' },
-  { key: 'accepted', label: '2. Проверка' },
-  { key: 'in_review', label: '3. Экспертиза' },
-  { key: 'reviews_collected', label: '4. Мнения собраны' },
-  { key: 'on_signing', label: '5. Заключение' },
-  { key: 'approved', label: '6. Утверждено' },
-  { key: 'archived', label: '7. Архив' },
-];
-
-function getStageIndex(status: ApplicationStatus): number {
-  switch (status) {
-    case 'draft':
-    case 'returned':
-    case 'withdrawn':
-      return -1;
-    case 'pending':
-      return 0;
-    case 'accepted':
-      return 1;
-    case 'in_review':
-    case 'extra_review':
-      return 2;
-    case 'reviews_collected':
-      return 3;
-    case 'on_signing':
-      return 4;
-    case 'approved':
-    case 'rejected':
-      return 5;
-    case 'archived':
-      return 6;
-    default:
-      return 0;
-  }
-}
+type ModalTab = 'overview' | 'commission' | 'review' | 'manage' | 'conclusion';
 
 export function ApplicationDetailModal({
   applicationId,
@@ -118,6 +63,14 @@ export function ApplicationDetailModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [activeTab, setActiveTab] = useState<ModalTab>('overview');
+  const [confirmState, setConfirmState] = useState<{
+    title: string;
+    message: string;
+    confirmLabel: string;
+    danger?: boolean;
+    onConfirm: () => Promise<void>;
+  } | null>(null);
 
   const [previewData, setPreviewData] = useState<{
     fileId: number;
@@ -185,6 +138,7 @@ export function ApplicationDetailModal({
   };
 
   useEffect(() => {
+    setActiveTab('overview');
     setPreviewData(null);
     setRouteNotes([]);
     setInfoMsg(null);
@@ -304,8 +258,19 @@ export function ApplicationDetailModal({
     });
   };
 
-  const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
-  const stageIndex = app ? getStageIndex(app.status) : -1;
+  const isSecretary = user.role === 'secretary';
+  const isChair = user.role === 'chair';
+  const isOwnApplication = Boolean(app && app.author_id === user.id);
+  const isExpertOrChair = (user.role === 'expert' || isChair) && !isOwnApplication;
+
+  const hasCommissionTab = Boolean(app && (app.commission.length > 0 || app.reviews.length > 0));
+  const hasReviewTab = Boolean(
+    app &&
+      ((isExpertOrChair && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status)) ||
+        (isChair && !isOwnApplication && app.status === 'on_signing'))
+  );
+  const hasManageTab = Boolean(app && isSecretary);
+  const hasConclusionTab = Boolean(app && app.conclusion_text && app.status !== 'on_signing');
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
@@ -328,79 +293,61 @@ export function ApplicationDetailModal({
 
         {app && (
           <div className="modal-card__body">
-            {/* Сквозная шкала этапов */}
-            {stageIndex >= 0 && (
-              <div className="stepper" aria-label="Этапы экспертизы">
-                {WORKFLOW_STAGES.map((st, idx) => (
-                  <div
-                    key={st.key}
-                    className={`stepper__item${
-                      idx < stageIndex
-                        ? ' stepper__item--done'
-                        : idx === stageIndex
-                          ? ' stepper__item--current'
-                          : ''
-                    }`}
-                  >
-                    {st.label}
-                  </div>
-                ))}
-              </div>
-            )}
-
-
-            {app.status === 'extra_review' && (
-              <div className="alert" style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', marginTop: 10 }}>
-                <strong>Шаг 05 Инструкции — Направление на внешнюю экспертизу (**):</strong>
-                <div style={{ fontSize: 13, marginTop: 4 }}>
-                  При отсутствии единого мнения комиссии отв. автор готовит служебную записку (СЗ) у руководителя проекта/НЦ и загружает в СЭД «Тесса» (Прочие СЗ). Согласующие: <b>ПО (Векуа А.Б.) → ФЭУ (Моор Ю.А.) → получатель ЦИСПТ (Денисенко Наталья Дмитриевна)</b>.
-                </div>
-              </div>
-            )}
-
-            {(app.status === 'approved' || app.status === 'archived') && (
-              <div style={{ marginTop: 10, padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-                <span style={{ fontSize: 12.5, color: '#334155' }}>
-                  <b>(!) По Инструкции КВЭК:</b> если после получения ЭЗ материалы существенно изменились по сути и содержанию, требуется повторная экспертиза.
-                </span>
+            <div className="tabs" role="tablist">
+              <button
+                type="button"
+                className={`tab${activeTab === 'overview' ? ' tab--active' : ''}`}
+                onClick={() => setActiveTab('overview')}
+              >
+                Обзор и файлы ({app.files.length})
+              </button>
+              {hasCommissionTab && (
                 <button
                   type="button"
-                  className="btn btn--secondary btn--sm"
-                  onClick={async () => {
-                    const csrf = document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-                    const res = await fetch('/api/applications', {
-                      method: 'POST',
-                      credentials: 'include',
-                      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-                      body: JSON.stringify({
-                        title: `${app.title} (новая редакция)`,
-                        title_ru: app.title_ru,
-                        material_type: app.material_type,
-                        coauthors: app.coauthors,
-                        editors: app.editors,
-                        publication_place: app.publication_place,
-                        publication_date: app.publication_date,
-                        language: app.language,
-                        direction: app.direction,
-                        pages_count: app.pages_count,
-                        is_student_work: app.is_student_work,
-                        supervisor_name: app.supervisor_name,
-                      }),
-                    });
-                    if (res.ok) {
-                      alert('Создан новый черновик для повторной экспертизы! Прикрепите обновлённый файл материала и отправьте заявку.');
-                      window.location.reload();
-                    } else {
-                      alert('Не удалось создать повторную заявку (проверьте срок 15 рабочих дней).');
-                    }
-                  }}
+                  className={`tab${activeTab === 'commission' ? ' tab--active' : ''}`}
+                  onClick={() => setActiveTab('commission')}
                 >
-                  🔄 Подать на повторную экспертизу
+                  Комиссия и мнения ({app.reviews.length}/{Math.max(3, app.commission.length)})
                 </button>
-              </div>
-            )}
+              )}
+              {hasReviewTab && (
+                <button
+                  type="button"
+                  className={`tab${activeTab === 'review' ? ' tab--active' : ''}`}
+                  onClick={() => setActiveTab('review')}
+                >
+                  {isChair && app.status === 'on_signing' ? 'Утверждение' : 'Экспертиза (А–Ж)'}
+                </button>
+              )}
+              {hasManageTab && (
+                <button
+                  type="button"
+                  className={`tab${activeTab === 'manage' ? ' tab--active' : ''}`}
+                  onClick={() => setActiveTab('manage')}
+                >
+                  Управление КВЭК
+                </button>
+              )}
+              {hasConclusionTab && (
+                <button
+                  type="button"
+                  className={`tab${activeTab === 'conclusion' ? ' tab--active' : ''}`}
+                  onClick={() => setActiveTab('conclusion')}
+                >
+                  Заключение
+                </button>
+              )}
+            </div>
 
-            <div className="detail-meta">
+            {activeTab === 'overview' && (
+              <>
+                {isOwnApplication && (user.role === 'expert' || user.role === 'chair') && (
+                  <div className="alert alert--ok" style={{ marginTop: 0 }}>
+                    Это ваша собственная заявка как автора. Автоматическое назначение вас экспертом и самоэкспертиза <strong>заблокированы системой</strong>.
+                  </div>
+                )}
+
+                <div className="detail-meta">
               <div>
                 <span className="muted-sm">Статус:</span>{' '}
                 <StatusBadge
@@ -437,6 +384,12 @@ export function ApplicationDetailModal({
                 </div>
               )}
             </div>
+
+            {app.expert_statuses && app.expert_statuses.length > 0 && (
+              <div style={{ marginTop: '0.65rem' }}>
+                <ExpertStatusesBar statuses={app.expert_statuses} />
+              </div>
+            )}
 
             {app.status === 'returned' && (
               <div className="alert alert--warn">
@@ -558,8 +511,8 @@ export function ApplicationDetailModal({
               )}
             </section>
 
-            {/* Действия Автора */}
-            {user.role === 'author' && (app.status === 'draft' || app.status === 'returned') && (
+            {/* Действия Автора (включая совмещение ролей эксперта/председателя/секретаря) */}
+            {isOwnApplication && (app.status === 'draft' || app.status === 'returned') && (
               <section className="detail-section">
                 <h3>Редактирование и отправка (Автор)</h3>
                 <div className="form-grid" style={{ marginBottom: '0.75rem' }}>
@@ -583,7 +536,7 @@ export function ApplicationDetailModal({
                 <div className="panel__actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
                   <button
                     type="button"
-                    className="btn btn--secondary btn--sm"
+                    className="btn btn--primary btn--sm"
                     disabled={busy}
                     onClick={() =>
                       void runAction(
@@ -623,7 +576,9 @@ export function ApplicationDetailModal({
                     onClick={() => {
                       if (!extraFile) return;
                       void runAction(async () => {
-                        await uploadApplicationFile(app.id, extraFileKind, extraFile);
+                        await uploadApplicationFile(app.id, extraFileKind, extraFile, {
+                          autoRename: true,
+                        });
                         setExtraFile(null);
                         return fetchApplicationDetail(app.id);
                       }, 'Файл загружен');
@@ -651,7 +606,13 @@ export function ApplicationDetailModal({
                     className="btn btn--secondary"
                     disabled={busy}
                     onClick={() =>
-                      void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
+                      setConfirmState({
+                        title: 'Отозвать заявку?',
+                        message: 'Заявка будет переведена в статус «Отозвана» и снята с рассмотрения.',
+                        confirmLabel: 'Отозвать заявку',
+                        danger: true,
+                        onConfirm: () => runAction(() => withdrawApplication(app.id), 'Заявка отозвана.'),
+                      })
                     }
                   >
                     Отозвать заявку
@@ -661,10 +622,16 @@ export function ApplicationDetailModal({
                     className="btn btn--primary"
                     disabled={busy}
                     onClick={() =>
-                      void runAction(
-                        () => submitApplication(app.id),
-                        'Заявка направлена секретарю КВЭК.'
-                      )
+                      setConfirmState({
+                        title: 'Отправить заявку на проверку?',
+                        message: 'После отправки заявка поступит секретарю КВЭК для проверки комплектности и назначения комиссии.',
+                        confirmLabel: 'Отправить на проверку',
+                        onConfirm: () =>
+                          runAction(
+                            () => submitApplication(app.id),
+                            'Заявка направлена секретарю КВЭК.'
+                          ),
+                      })
                     }
                   >
                     Отправить на проверку
@@ -673,38 +640,55 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'author' && app.status === 'pending' && (
+            {isOwnApplication && app.status === 'pending' && (
               <div className="panel__actions">
                 <button
                   type="button"
                   className="btn btn--secondary"
                   disabled={busy}
                   onClick={() =>
-                    void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
+                    setConfirmState({
+                      title: 'Отозвать заявку?',
+                      message: 'Заявка будет отозвана до приёма секретарём КВЭК.',
+                      confirmLabel: 'Отозвать заявку',
+                      danger: true,
+                      onConfirm: () => runAction(() => withdrawApplication(app.id), 'Заявка отозвана.'),
+                    })
                   }
                 >
                   Отозвать заявку до приема секретарем
                 </button>
               </div>
             )}
+              </>
+            )}
 
             {/* Действия Секретаря */}
-            {user.role === 'secretary' && (
-              <section className="detail-section">
+            {activeTab === 'manage' && isSecretary && (
+              <section className="detail-section" style={{ borderTop: 'none', paddingTop: 0 }}>
                 <h3>Управление заявкой (Секретарь КВЭК)</h3>
 
                 {app.status === 'pending' && (
                   <div className="secretary-block">
-                    <div className="panel__actions" style={{ marginTop: 0 }}>
+                    <div className="detail-section__head" style={{ marginBottom: 0 }}>
+                      <span className="muted-sm">
+                        Сначала примите заявку (присвоение номера ЭК), после чего откроется назначение комиссии КВЭК.
+                      </span>
                       <button
                         type="button"
                         className="btn btn--primary"
                         disabled={busy}
                         onClick={() =>
-                          void runAction(
-                            () => acceptApplication(app.id),
-                            'Заявка принята и зарегистрирована.'
-                          )
+                          setConfirmState({
+                            title: 'Принять заявку и присвоить номер?',
+                            message: 'Заявка перейдёт в статус «Принята», будет присвоен регистрационный номер ЭК и открыто формирование комиссии.',
+                            confirmLabel: 'Принять заявку',
+                            onConfirm: () =>
+                              runAction(
+                                () => acceptApplication(app.id),
+                                'Заявка принята и зарегистрирована.'
+                              ),
+                          })
                         }
                       >
                         Принять заявку и присвоить номер
@@ -746,14 +730,21 @@ export function ApplicationDetailModal({
                     </div>
                     <button
                       type="button"
-                      className="btn btn--secondary btn--sm"
+                      className="btn btn--danger btn--sm"
                       style={{ marginTop: '0.5rem' }}
                       disabled={busy}
                       onClick={() =>
-                        void runAction(
-                          () => returnApplication(app.id, returnReason, returnComment),
-                          'Заявка возвращена автору.'
-                        )
+                        setConfirmState({
+                          title: 'Вернуть заявку автору?',
+                          message: `Заявка будет переведена в статус «Возвращена на доработку» с причиной: «${returnReason}».`,
+                          confirmLabel: 'Вернуть автору',
+                          danger: true,
+                          onConfirm: () =>
+                            runAction(
+                              () => returnApplication(app.id, returnReason, returnComment),
+                              'Заявка возвращена автору.'
+                            ),
+                        })
                       }
                     >
                       Вернуть автору
@@ -761,7 +752,7 @@ export function ApplicationDetailModal({
                   </div>
                 )}
 
-                {['pending', 'accepted', 'in_review', 'extra_review'].includes(app.status) && (
+                {['accepted', 'in_review', 'extra_review'].includes(app.status) && (
                   <div className="secretary-block">
                     <div className="detail-section__head">
                       <strong>Направление и состав комиссии КВЭК (Маршрут {app.route})</strong>
@@ -778,7 +769,14 @@ export function ApplicationDetailModal({
                           type="button"
                           className="btn btn--primary btn--sm"
                           disabled={busy}
-                          onClick={() => void handleAutoRoutePreview(true)}
+                          onClick={() =>
+                            setConfirmState({
+                              title: 'Запустить экспертизу по автоподбору?',
+                              message: 'Будет автоматически сформирована комиссия КВЭК с учётом отпусков/больничных и конфликта интересов, а заявка перейдёт в статус «На экспертизе».',
+                              confirmLabel: 'Запустить экспертизу',
+                              onConfirm: () => handleAutoRoutePreview(true),
+                            })
+                          }
                         >
                           Автоподбор и запуск экспертизы
                         </button>
@@ -800,7 +798,7 @@ export function ApplicationDetailModal({
                       </select>
                       <button
                         type="button"
-                        className="btn btn--secondary btn--sm"
+                        className="btn btn--primary btn--sm"
                         disabled={busy || !selectedDirection}
                         onClick={() =>
                           void runAction(
@@ -830,7 +828,7 @@ export function ApplicationDetailModal({
                             onChange={() => toggleExpert(exp.user_id)}
                           />
                           <span>
-                            {exp.full_name} ({exp.routes}, {exp.status})
+                            {exp.full_name} (Маршрут {exp.routes.replace(/A/g, 'А').replace(/B/g, 'Б')} · {EXPERT_STATUS_LABELS[exp.status] || exp.status} · заявок: {exp.active_load})
                           </span>
                         </label>
                       ))}
@@ -846,19 +844,25 @@ export function ApplicationDetailModal({
                       />
                       <button
                         type="button"
-                        className="btn btn--secondary btn--sm"
+                        className="btn btn--primary btn--sm"
                         disabled={busy}
                         onClick={() =>
-                          void runAction(
-                            () =>
-                              setCommission(
-                                app.id,
-                                selectedExpertIds,
-                                reviewDeadline || undefined,
-                                selectedDirection || undefined
+                          setConfirmState({
+                            title: 'Сохранить выбранный состав комиссии?',
+                            message: 'Выбранные эксперты будут назначены на заявку; мнения исключённых ранее экспертов будут сброшены.',
+                            confirmLabel: 'Сохранить состав',
+                            onConfirm: () =>
+                              runAction(
+                                () =>
+                                  setCommission(
+                                    app.id,
+                                    selectedExpertIds,
+                                    reviewDeadline || undefined,
+                                    selectedDirection || undefined
+                                  ),
+                                'Состав комиссии сохранен.'
                               ),
-                            'Состав комиссии сохранен.'
-                          )
+                          })
                         }
                       >
                         Сохранить выбранный состав
@@ -874,10 +878,16 @@ export function ApplicationDetailModal({
                       className="btn btn--primary"
                       disabled={busy}
                       onClick={() =>
-                        void runAction(
-                          () => generateConclusion(app.id),
-                          'Экспертное заключение (PDF и DOCX) сформировано и передано на подписание Председателю.'
-                        )
+                        setConfirmState({
+                          title: 'Сформировать и зарегистрировать заключение?',
+                          message: 'Будут сгенерированы документы заключения (PDF и DOCX), а заявка перейдёт на утверждение Председателю КВЭК.',
+                          confirmLabel: 'Сформировать заключение',
+                          onConfirm: () =>
+                            runAction(
+                              () => generateConclusion(app.id),
+                              'Экспертное заключение (PDF и DOCX) сформировано и передано на подписание Председателю.'
+                            ),
+                        })
                       }
                     >
                       Сформировать и зарегистрировать заключение
@@ -892,10 +902,16 @@ export function ApplicationDetailModal({
                       className="btn btn--primary"
                       disabled={busy}
                       onClick={() =>
-                        void runAction(
-                          () => archiveApplication(app.id),
-                          'Заявка передана в архив и реестр.'
-                        )
+                        setConfirmState({
+                          title: 'Передать заявку в архив?',
+                          message: 'Заявка перейдёт в статус «Архив» и попадёт в реестр завершённых материалов.',
+                          confirmLabel: 'Передать в архив',
+                          onConfirm: () =>
+                            runAction(
+                              () => archiveApplication(app.id),
+                              'Заявка передана в архив и реестр.'
+                            ),
+                        })
                       }
                     >
                       Передать в архив
@@ -905,64 +921,100 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {/* Назначенная комиссия */}
-            {app.commission.length > 0 && (
-              <section className="detail-section">
-                <h3>Состав комиссии КВЭК</h3>
-                <ul className="file-list">
-                  {app.commission.map((c) => (
-                    <li key={c.id} className="file-list__item">
-                      <div>
-                        <strong>{c.expert_name}</strong>{' '}
-                        <span className="muted-sm">
-                          ({c.role_in_commission === 'chair' ? 'Председатель КВЭК' : 'Член КВЭК'})
-                        </span>
-                        <div className="muted-sm">{c.assignment_reason}</div>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              </section>
+            {/* Назначенная комиссия и мнения экспертов */}
+            {activeTab === 'commission' && (
+              <>
+                {app.commission.length > 0 && (
+                  <section className="detail-section" style={{ borderTop: 'none', paddingTop: 0 }}>
+                    <h3>Состав комиссии КВЭК</h3>
+                    <ul className="file-list">
+                      {app.commission.map((c) => {
+                        const review = app.reviews.find((r) => r.expert_id === c.expert_id);
+                        const statusLabel = !review
+                          ? 'Не подтвердил'
+                          : review.decision === 'approve'
+                            ? 'Подтвердил'
+                            : review.decision === 'reject'
+                              ? 'Отклонил'
+                              : review.decision === 'extra_review'
+                                ? 'Доп. экспертиза'
+                                : 'На доработку';
+                        const statusCls = !review
+                          ? 'expert-chip expert-chip--pending'
+                          : review.decision === 'approve'
+                            ? 'expert-chip expert-chip--approved'
+                            : review.decision === 'reject'
+                              ? 'expert-chip expert-chip--rejected'
+                              : 'expert-chip expert-chip--warn';
+                        return (
+                          <li key={c.id} className="file-list__item">
+                            <div className="file-list__info">
+                              <strong>{c.expert_name}</strong>{' '}
+                              <span className="muted-sm">
+                                ({c.role_in_commission === 'chair' ? 'Председатель КВЭК' : 'Член КВЭК'})
+                              </span>
+                              {(c.expert_position || c.expert_department || c.expert_login) && (
+                                <div className="muted-sm">
+                                  {[c.expert_position, c.expert_department].filter(Boolean).join(' · ')}
+                                  {c.expert_login ? (
+                                    <>
+                                      {' '}·{' '}
+                                      <a href={`mailto:${c.expert_login}`}>{c.expert_login}</a>
+                                    </>
+                                  ) : null}
+                                </div>
+                              )}
+                              <div className="muted-sm">{c.assignment_reason}</div>
+                            </div>
+                            <span className={statusCls}>{statusLabel}</span>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </section>
+                )}
+
+                {app.reviews.length > 0 && (
+                  <section className="detail-section">
+                    <h3>Мнения экспертов ({app.reviews.length} / {Math.max(3, app.commission.length)})</h3>
+                    <ul className="file-list">
+                      {app.reviews.map((r) => (
+                        <li key={r.id} className="file-list__item">
+                          <div>
+                            <strong>{r.expert_name}</strong> — пункты: {r.checkboxes.join(', ')}
+                            <div className="muted-sm">{r.motivated_opinion || 'Без комментария'}</div>
+                          </div>
+                          <span className="muted-sm">
+                            {new Date(r.signed_at).toLocaleString('ru-RU')}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </section>
+                )}
+              </>
             )}
 
-            {/* Справочные ссылки для эксперта */}
-            {isExpertOrChair && (
-              <section className="detail-section">
-                <h3>Справочные ресурсы экспортного контроля</h3>
-                <div className="muted-sm">
-                  Для проверки сведений используйте:{' '}
-                  <a href="https://www.ecguide.ru/" target="_blank" rel="noreferrer">
-                    Поисковая система ФСТЭК (ecguide.ru) ↗
-                  </a>{' '}
-                  ·{' '}
-                  <a href="https://fstec.ru/" target="_blank" rel="noreferrer">
-                    Списки контролируемых товаров и технологий ФСТЭК России ↗
-                  </a>
-                </div>
-              </section>
-            )}
+            {/* Вкладка экспертизы и утверждения */}
+            {activeTab === 'review' && (
+              <>
+                {isExpertOrChair && (
+                  <section className="detail-section" style={{ borderTop: 'none', paddingTop: 0 }}>
+                    <h3>Справочные ресурсы экспортного контроля</h3>
+                    <div className="muted-sm">
+                      Для проверки сведений используйте:{' '}
+                      <a href="https://www.ecguide.ru/" target="_blank" rel="noreferrer">
+                        Поисковая система ФСТЭК (ecguide.ru) ↗
+                      </a>{' '}
+                      ·{' '}
+                      <a href="https://fstec.ru/" target="_blank" rel="noreferrer">
+                        Списки контролируемых товаров и технологий ФСТЭК России ↗
+                      </a>
+                    </div>
+                  </section>
+                )}
 
-            {/* Мнения экспертов */}
-            {app.reviews.length > 0 && (
-              <section className="detail-section">
-                <h3>Мнения экспертов ({app.reviews.length} / {Math.max(3, app.commission.length)})</h3>
-                <ul className="file-list">
-                  {app.reviews.map((r) => (
-                    <li key={r.id} className="file-list__item">
-                      <div>
-                        <strong>{r.expert_name}</strong> — пункты: {r.checkboxes.join(', ')}
-                        <div className="muted-sm">{r.motivated_opinion || 'Без комментария'}</div>
-                      </div>
-                      <span className="muted-sm">
-                        {new Date(r.signed_at).toLocaleString('ru-RU')}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            )}
-
-            {isExpertOrChair && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
+                {isExpertOrChair && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
               <section className="detail-section">
                 <h3>Экспертная оценка (чек-боксы А–Ж)</h3>
                 <div className="checkbox-list">
@@ -1018,19 +1070,25 @@ export function ApplicationDetailModal({
                     type="button"
                     className="btn btn--primary"
                     disabled={busy}
-                    onClick={async () => {
-                      setBusy(true);
-                      setError(null);
-                      try {
-                        await submitReview(app.id, checkboxes, motivatedOpinion, decision);
-                        onUpdated();
-                        onClose();
-                      } catch (err) {
-                        setError(err instanceof Error ? err.message : 'Ошибка сохранения экспертного мнения');
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
+                    onClick={() =>
+                      setConfirmState({
+                        title: 'Подписать экспертное мнение?',
+                        message: `Выбраны пункты: ${checkboxes.join(', ') || 'нет'}. После подписания мнение будет учтено в кворуме комиссии КВЭК.`,
+                        confirmLabel: 'Подписать мнение',
+                        danger: decision === 'reject',
+                        onConfirm: async () => {
+                          setBusy(true);
+                          setError(null);
+                          try {
+                            await submitReview(app.id, checkboxes, motivatedOpinion, decision);
+                            onUpdated();
+                            onClose();
+                          } finally {
+                            setBusy(false);
+                          }
+                        },
+                      })
+                    }
                   >
                     Подписать экспертное мнение
                   </button>
@@ -1038,30 +1096,38 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'chair' && app.status === 'on_signing' && (
-              <section className="detail-section">
-                <h3>Утверждение итогового заключения (Председатель КВЭК)</h3>
-                <pre className="preview-box__text">{app.conclusion_text}</pre>
-                <div className="panel__actions">
-                  <button
-                    type="button"
-                    className="btn btn--primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(
-                        () => approveConclusion(app.id),
-                        'Итоговое экспертное заключение утверждено.'
-                      )
-                    }
-                  >
-                    Утвердить итоговое заключение
-                  </button>
-                </div>
-              </section>
+                {isChair && !isOwnApplication && app.status === 'on_signing' && (
+                  <section className="detail-section">
+                    <h3>Утверждение итогового заключения (Председатель КВЭК)</h3>
+                    <pre className="preview-box__text">{app.conclusion_text}</pre>
+                    <div className="panel__actions">
+                      <button
+                        type="button"
+                        className="btn btn--primary"
+                        disabled={busy}
+                        onClick={() =>
+                          setConfirmState({
+                            title: 'Утвердить итоговое экспертное заключение?',
+                            message: 'Будет зафиксирована подпись Председателя КВЭК и сформированы итоговые PDF/DOCX с грифом «УТВЕРЖДАЮ».',
+                            confirmLabel: 'Утвердить заключение',
+                            onConfirm: () =>
+                              runAction(
+                                () => approveConclusion(app.id),
+                                'Итоговое экспертное заключение утверждено.'
+                              ),
+                          })
+                        }
+                      >
+                        Утвердить итоговое заключение
+                      </button>
+                    </div>
+                  </section>
+                )}
+              </>
             )}
 
-            {app.conclusion_text && app.status !== 'on_signing' && (
-              <section className="detail-section">
+            {activeTab === 'conclusion' && app.conclusion_text && app.status !== 'on_signing' && (
+              <section className="detail-section" style={{ borderTop: 'none', paddingTop: 0 }}>
                 <h3>Экспертное заключение {app.conclusion_reg_number}</h3>
                 <pre className="preview-box__text">{app.conclusion_text}</pre>
               </section>
@@ -1069,8 +1135,28 @@ export function ApplicationDetailModal({
           </div>
         )}
       </div>
-    
-        
-</div>
+
+      <ConfirmDialog
+        open={Boolean(confirmState)}
+        title={confirmState?.title || ''}
+        message={confirmState?.message || ''}
+        confirmLabel={confirmState?.confirmLabel || 'Подтвердить'}
+        danger={confirmState?.danger}
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setConfirmState(null);
+        }}
+        onConfirm={() => {
+          if (!confirmState) return;
+          void confirmState
+            .onConfirm()
+            .then(() => setConfirmState(null))
+            .catch((err) => {
+              setError(err instanceof Error ? err.message : 'Ошибка выполнения операции');
+              setConfirmState(null);
+            });
+        }}
+      />
+    </div>
   );
 }
