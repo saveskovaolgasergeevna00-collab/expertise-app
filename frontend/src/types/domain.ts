@@ -41,6 +41,7 @@ export const EXPERT_STATUS_LABELS: Record<string, string> = {
   available: 'Доступен',
   vacation: 'Отпуск',
   business_trip: 'Командировка',
+  sick_leave: 'На больничном',
   inactive: 'Неактивен',
 };
 

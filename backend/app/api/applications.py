@@ -301,6 +301,7 @@ def list_applications(
     critical_only: bool = False,
     archived_only: bool = False,
     author_id: int | None = None,
+    my_own: bool = False,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -312,7 +313,7 @@ def list_applications(
 
     stmt = select(Application).options(joinedload(Application.author)).order_by(Application.id.desc())
 
-    if current_user.role == "author":
+    if current_user.role == "author" or my_own:
         stmt = stmt.where(Application.author_id == current_user.id)
     elif current_user.role == "secretary":
         stmt = stmt.where(Application.status != "draft")
@@ -398,7 +399,7 @@ def export_registry_csv(
 def create_application(
     payload: ApplicationCreateRequest,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     clean_title = payload.title.strip()
@@ -459,7 +460,7 @@ def update_application(
     app_id: int,
     payload: ApplicationUpdateRequest,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
@@ -510,7 +511,7 @@ async def upload_application_file(
     request: Request,
     file_kind: str = Form(...),
     file: UploadFile = File(...),
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
@@ -572,7 +573,7 @@ async def upload_application_file(
 def generate_author_ref(
     app_id: int,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
@@ -642,7 +643,7 @@ def generate_author_ref(
 def submit_application(
     app_id: int,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
@@ -669,7 +670,7 @@ def submit_application(
 def withdraw_application(
     app_id: int,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
@@ -1008,6 +1009,10 @@ def set_commission(
     for exp in experts:
         if not exp.is_active or exp.role not in ("expert", "chair"):
             raise HTTPException(status_code=400, detail=f"{exp.full_name} не является активным экспертом.")
+        author_obj = db.get(User, app.author_id)
+        coi, coi_msg = has_conflict_of_interest(exp, app, author_obj)
+        if coi:
+            raise HTTPException(status_code=400, detail=f"Автоблокировка конфликта интересов: {coi_msg}.")
         conflict, msg = has_conflict_of_interest(exp, app, author_user)
         if conflict:
             raise HTTPException(status_code=400, detail=f"Нарушение Положения: {msg}.")
@@ -1307,7 +1312,7 @@ def delete_application_file(
     app_id: int,
     file_id: int,
     request: Request,
-    current_user: User = Depends(require_roles("author")),
+    current_user: User = Depends(require_roles("author", "expert", "secretary", "chair")),
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)

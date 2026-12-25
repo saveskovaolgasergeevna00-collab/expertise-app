@@ -28,6 +28,14 @@ CHECKBOX_FORMULATIONS: dict[str, str] = {
 _FONT_REGISTERED = False
 
 
+def format_initials(full_name: str) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if len(parts) >= 3 and len(parts[1]) > 1:
+        return f"{parts[0]} {parts[1][0]}.{parts[2][0]}."
+    if len(parts) == 2 and len(parts[1]) > 1:
+        return f"{parts[0]} {parts[1][0]}."
+    return full_name
+
 def _ensure_cyrillic_fonts() -> tuple[str, str]:
     global _FONT_REGISTERED
     if _FONT_REGISTERED:
@@ -129,7 +137,7 @@ def _format_coauthors(app: Application, author_user: User) -> str:
         coauthors = []
     if coauthors:
         return ", ".join(str(c) for c in coauthors)
-    return author_user.full_name
+    return format_initials(author_user.full_name)
 
 
 def generate_author_reference_docx(
@@ -179,7 +187,7 @@ def generate_author_reference_docx(
     )
 
     doc.add_paragraph(
-        f"Автор: {author_user.full_name} — электронная подпись зафиксирована "
+        f"Автор: {format_initials(author_user.full_name)} — электронная подпись зафиксирована "
         f"{signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
     )
     if app.is_student_work:
@@ -242,7 +250,7 @@ def generate_author_reference_pdf(
         ),
         Spacer(1, 12),
         Paragraph(
-            f"Автор: {author_user.full_name} (подписано в системе {signed_at.strftime('%d.%m.%Y %H:%M UTC')})",
+            f"Автор: {format_initials(author_user.full_name)} (подписано в системе {signed_at.strftime('%d.%m.%Y %H:%M UTC')})",
             normal,
         ),
     ]
@@ -304,7 +312,7 @@ def generate_conclusion_docx(
             if rev
             else "ожидает подписи"
         )
-        doc.add_paragraph(f"- {member.full_name} ({member.position or 'Член КВЭК'}): {stamp}")
+        doc.add_paragraph(f"- {format_initials(member.full_name)} ({member.position or 'Член КВЭК'}): {stamp}")
 
     doc.add_paragraph(
         "Заключение оформлено в 2-х экземплярах (срок хранения — не менее 3 лет; второй экземпляр доступен автору)."
@@ -373,7 +381,7 @@ def generate_conclusion_pdf(
             if rev
             else "ожидает подписи"
         )
-        story.append(Paragraph(f"- {member.full_name} ({member.position or 'Член КВЭК'}): {stamp}", normal))
+        story.append(Paragraph(f"- {format_initials(member.full_name)} ({member.position or 'Член КВЭК'}): {stamp}", normal))
 
     story.append(Spacer(1, 8))
     story.append(

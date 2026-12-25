@@ -1026,7 +1026,7 @@ export function ApplicationDetailModal({
               const box = e.currentTarget.parentElement?.querySelector('pre') as HTMLElement;
               if (box) box.textContent = '⏳ ИИ-ассистент анализирует материал...';
               try {
-                const data = await runAiRiskCheck(app.id);
+                const data = await runAiRiskCheck(app!.id);
                 if (box) box.textContent = `[${data.provider}]\n${data.summary}`;
               } catch {
                 if (box) box.textContent = 'Не удалось выполнить ИИ-проверку.';
@@ -1043,7 +1043,7 @@ export function ApplicationDetailModal({
               const note = window.prompt('Введите обезличенный вывод для дообучения ИИ (без ФИО и гостайны):', 'Статья без закрытых параметров — пункты А, Б');
               if (!note) return;
               const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-              const res = await fetch(`/api/applications/${app.id}/ai-train`, {
+              const res = await fetch(`/api/applications/${app!.id}/ai-train`, {
                 method: 'POST',
                 credentials: 'include',
                 headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },

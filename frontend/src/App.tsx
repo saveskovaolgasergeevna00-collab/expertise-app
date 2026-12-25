@@ -26,7 +26,7 @@ function getPreviewParams(): { appId: number; fileId: number } | null {
 export function App() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [section, setSection] = useState<'workspace' | 'profile'>('workspace');
+  const [section, setSection] = useState<'workspace' | 'my_author' | 'profile'>('workspace');
   const previewParams = getPreviewParams();
 
   useEffect(() => {
@@ -88,6 +88,15 @@ export function App() {
               >
                 {workspaceLabel}
               </button>
+              {(user.role === 'expert' || user.role === 'chair' || user.role === 'secretary') && (
+                <button
+                  type="button"
+                  className={`app-topbar__nav-btn${section === 'my_author' ? ' app-topbar__nav-btn--active' : ''}`}
+                  onClick={() => setSection('my_author')}
+                >
+                  МОИ ЗАЯВКИ (АВТОР)
+                </button>
+              )}
               <button
                 type="button"
                 className={`app-topbar__nav-btn${section === 'profile' ? ' app-topbar__nav-btn--active' : ''}`}
@@ -114,7 +123,9 @@ export function App() {
       </header>
 
       <main className="app-page">
-        {section === 'profile' ? (
+        {section === 'my_author' ? (
+          <AuthorDashboard user={user} />
+        ) : section === 'profile' ? (
           <ProfilePage
             user={user}
             onUserUpdated={setUser}

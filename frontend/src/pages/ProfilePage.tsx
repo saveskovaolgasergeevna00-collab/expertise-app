@@ -189,7 +189,7 @@ export function ProfilePage({
                       value={expertStatus}
                       onChange={(e) => setExpertStatus(e.target.value)}
                     >
-                      {['available', 'vacation', 'business_trip'].map((st) => (
+                      {['available', 'vacation', 'business_trip', 'sick_leave'].map((st) => (
                         <option key={st} value={st}>
                           {EXPERT_STATUS_LABELS[st]}
                         </option>

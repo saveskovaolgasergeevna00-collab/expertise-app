@@ -1,11 +1,12 @@
 import { APPLICATION_STATUS_LABELS, ApplicationStatus } from '../types/domain';
 
-const PIPELINE: { num: string; label: string; statuses: string[] }[] = [
+const PIPELINE: { num: string; label: string; statuses: ApplicationStatus[] }[] = [
   { num: '01', label: 'Заполнение', statuses: ['draft', 'returned'] },
-  { num: '02', label: 'Проверка', statuses: ['submitted', 'registered'] },
-  { num: '03', label: 'Экспертиза', statuses: ['assigned', 'in_review', 'additional_review'] },
-  { num: '04', label: 'Подпись', statuses: ['reviewed', 'conclusion_draft', 'pending_signature'] },
-  { num: '05', label: 'Итог', statuses: ['approved', 'rejected', 'archived', 'withdrawn'] },
+  { num: '02', label: 'Проверка', statuses: ['pending'] },
+  { num: '03', label: 'Принята', statuses: ['accepted'] },
+  { num: '04', label: 'Экспертиза', statuses: ['in_review', 'extra_review', 'reviews_collected'] },
+  { num: '05', label: 'Подпись', statuses: ['on_signing'] },
+  { num: '06', label: 'Завершено', statuses: ['approved', 'rejected', 'archived', 'withdrawn'] },
 ];
 
 export function StatusBadge({
