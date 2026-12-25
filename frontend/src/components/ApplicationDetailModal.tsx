@@ -264,7 +264,7 @@ export function ApplicationDetailModal({
         app.id,
         applyNow,
         reviewDeadline || undefined,
-        selectedDirection || undefined
+        app.status === 'accepted' ? selectedDirection || undefined : undefined
       );
       setRouteNotes(res.suggestion.notes);
       setSelectedExpertIds(res.suggestion.members.map((m) => m.expert_id));
@@ -309,6 +309,8 @@ export function ApplicationDetailModal({
 
   const isOwnApplication = app?.author_id === user.id;
   const isExpertOrChair = !isOwnApplication && (user.role === 'expert' || user.role === 'chair');
+  const canChangeDirection = app?.status === 'pending' || app?.status === 'accepted';
+  const canAssignCommission = app?.status === 'accepted' || app?.status === 'in_review' || app?.status === 'extra_review';
   const isAssignedToMe = isExpertOrChair && app?.commission.some((member) => member.expert_id === user.id);
 
   const stageIndex = app ? getStageIndex(app.status) : -1;
@@ -790,7 +792,7 @@ export function ApplicationDetailModal({
                   </div>
                 )}
 
-                {['pending', 'accepted', 'in_review', 'extra_review'].includes(app.status) && (
+                {(canChangeDirection || canAssignCommission) && (
                   <div className="secretary-block">
                     <div className="detail-section__head">
                       <strong>Направление и состав комиссии КВЭК (Маршрут {app.route})</strong>
@@ -798,7 +800,7 @@ export function ApplicationDetailModal({
                         <button
                           type="button"
                           className="btn btn--secondary btn--sm"
-                          disabled={busy}
+                          disabled={busy || !canAssignCommission}
                           onClick={() => void handleAutoRoutePreview(false)}
                         >
                           Подобрать состав
@@ -806,7 +808,7 @@ export function ApplicationDetailModal({
                         <button
                           type="button"
                           className="btn btn--primary btn--sm"
-                          disabled={busy}
+                          disabled={busy || !canAssignCommission}
                           onClick={() => void handleAutoRoutePreview(true)}
                         >
                           Автоподбор и запуск экспертизы
@@ -818,6 +820,7 @@ export function ApplicationDetailModal({
                       <label className="field-label">Направление (определяет секретарь):</label>
                       <select
                         className="input"
+                        disabled={busy || !canChangeDirection}
                         value={selectedDirection}
                         onChange={(e) => setSelectedDirection(e.target.value)}
                       >
@@ -830,7 +833,7 @@ export function ApplicationDetailModal({
                       <button
                         type="button"
                         className="btn btn--secondary btn--sm"
-                        disabled={busy || !selectedDirection}
+                        disabled={busy || !selectedDirection || !canChangeDirection}
                         onClick={() =>
                           void runAction(
                             () => updateApplicationDirection(app.id, selectedDirection),
@@ -855,6 +858,10 @@ export function ApplicationDetailModal({
                         <label key={exp.user_id} className="checkbox-label">
                           <input
                             type="checkbox"
+                            disabled={
+                              busy || !canAssignCommission ||
+                              (!selectedExpertIds.includes(exp.user_id) && (!exp.is_active || exp.status !== 'available'))
+                            }
                             checked={selectedExpertIds.includes(exp.user_id)}
                             onChange={() => toggleExpert(exp.user_id)}
                           />
@@ -870,13 +877,14 @@ export function ApplicationDetailModal({
                       <input
                         type="date"
                         className="input"
+                        disabled={busy || !canAssignCommission}
                         value={reviewDeadline}
                         onChange={(e) => setReviewDeadline(e.target.value)}
                       />
                       <button
                         type="button"
                         className="btn btn--secondary btn--sm"
-                        disabled={busy}
+                        disabled={busy || !canAssignCommission}
                         onClick={() =>
                           void runAction(
                             () =>
@@ -884,7 +892,7 @@ export function ApplicationDetailModal({
                                 app.id,
                                 selectedExpertIds,
                                 reviewDeadline || undefined,
-                                selectedDirection || undefined
+                                app.status === 'accepted' ? selectedDirection || undefined : undefined
                               ),
                             'Состав комиссии сохранен.'
                           )

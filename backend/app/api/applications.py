@@ -1106,6 +1106,11 @@ def auto_route_application(
                 status_code=400,
                 detail="Не удалось подобрать минимальный состав комиссии (3 эксперта без конфликта интересов).",
             )
+        if not any(member["role_in_commission"] == "chair" for member in selection["members"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Для начала экспертизы назначьте доступного председателя КВЭК.",
+            )
         app.route = selection["route"]
         app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(date.today(), 7)
         app.status = "in_review"
@@ -1183,6 +1188,8 @@ def set_commission(
     for exp in experts:
         if not exp.is_active or exp.role not in ("expert", "chair"):
             raise HTTPException(status_code=400, detail=f"{exp.full_name} не является активным экспертом.")
+        if not exp.expert_profile or exp.expert_profile.status != "available":
+            raise HTTPException(status_code=400, detail=f"{exp.full_name} сейчас недоступен для назначения.")
         conflict, msg = has_conflict_of_interest(exp, app, author_user)
         if conflict:
             raise HTTPException(status_code=400, detail=f"Нарушение Положения: {msg}.")

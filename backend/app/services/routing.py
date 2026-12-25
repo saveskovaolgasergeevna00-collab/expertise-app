@@ -158,15 +158,18 @@ def auto_select_commission(db: Session, app: Application) -> dict:
 
     profiles = db.scalars(
         select(ExpertProfile)
+        .where(ExpertProfile.user.has(User.is_active & User.role.in_(("expert", "chair"))))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
     ).all()
 
     route_profiles = [
         p for p in profiles
-        if p.user.is_active and route in [r.strip() for r in p.routes.split(",")]
+        if route in [r.strip() for r in p.routes.split(",")]
     ]
     primary_profiles = [p for p in route_profiles if p.is_primary]
-    primary_profiles.sort(key=lambda p: (not p.is_chair, workload_map.get(p.user_id, 0), p.user_id))
+    primary_profiles.sort(
+        key=lambda p: (p.user.role != "chair", workload_map.get(p.user_id, 0), p.user_id)
+    )
 
     selected: list[dict] = []
     selected_ids: set[int] = set()
@@ -180,16 +183,16 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         primary_load = workload_map.get(primary_user.id, 0)
         conflict, conflict_msg = has_conflict_of_interest(primary_user, app, author_user)
 
+        deputy = prof.deputy_user
+        dep_prof = profile_by_user_id.get(deputy.id) if deputy else None
+        dep_available = dep_prof is not None and dep_prof.status == "available"
+
         if not conflict and prof.status == "available":
-            deputy = prof.deputy_user
-            if not prof.is_chair and deputy and deputy.is_active:
-                dep_prof = profile_by_user_id.get(deputy.id)
-                dep_available = dep_prof is None or dep_prof.status == "available"
+            if primary_user.role == "expert" and deputy and deputy.role == "expert" and dep_available:
                 dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
                 dep_load = workload_map.get(deputy.id, 0)
                 if (
-                    dep_available
-                    and not dep_conflict
+                    not dep_conflict
                     and deputy.id not in selected_ids
                     and primary_load - dep_load >= 2
                 ):
@@ -216,7 +219,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                 selected.append({
                     "expert_id": primary_user.id,
                     "full_name": primary_user.full_name,
-                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                     "replaced_expert_id": None,
                     "replaced_expert_name": None,
                     "assignment_reason": f"Основной состав КВЭК (активных заявок: {primary_load})",
@@ -231,19 +234,16 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         )
         notes.append(f"Исключен {primary_user.full_name}: {reason_prefix}")
 
-        deputy = prof.deputy_user
-        if deputy and deputy.is_active:
-            dep_prof = profile_by_user_id.get(deputy.id)
-            dep_available = dep_prof is None or dep_prof.status == "available"
+        if deputy and dep_available and deputy.role == primary_user.role:
             dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
-            if dep_available and not dep_conflict and deputy.id not in selected_ids:
+            if not dep_conflict and deputy.id not in selected_ids:
                 dep_load = workload_map.get(deputy.id, 0)
                 selected_ids.add(deputy.id)
                 reason = f"Замена {primary_user.full_name}: {reason_prefix}"
                 selected.append({
                     "expert_id": deputy.id,
                     "full_name": deputy.full_name,
-                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                     "replaced_expert_id": primary_user.id,
                     "replaced_expert_name": primary_user.full_name,
                     "assignment_reason": reason,
@@ -265,7 +265,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             if len(selected) >= 3:
                 break
             cand = prof.user
-            if not cand.is_active or prof.status != "available" or cand.id in selected_ids:
+            if prof.status != "available" or cand.id in selected_ids:
                 continue
             cand_conflict, _ = has_conflict_of_interest(cand, app, author_user)
             if cand_conflict:
@@ -275,12 +275,15 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             selected.append({
                 "expert_id": cand.id,
                 "full_name": cand.full_name,
-                "role_in_commission": "chair" if prof.is_chair else "member",
+                "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                 "replaced_expert_id": None,
                 "replaced_expert_name": None,
                 "assignment_reason": f"Добор до минимального состава КВЭК (активных заявок: {cand_load})",
                 "active_load": cand_load,
             })
+
+    if not any(member["role_in_commission"] == "chair" for member in selected):
+        notes.append("Нет доступного председателя КВЭК. Выберите председателя вручную.")
 
     if not balanced_by_load:
         notes.append("Подбор выполнен с учетом текущей нагрузки экспертов.")
