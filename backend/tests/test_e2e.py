@@ -6,9 +6,6 @@ import tempfile
 # Изолируем БД и загрузки до импорта приложения
 _TMP_DIR = tempfile.mkdtemp(prefix="ekspertiza_test_")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP_DIR}/test.db"
-os.environ["DATABASE_MIGRATION_URL"] = os.environ["DATABASE_URL"]
-os.environ.pop("POSTGRES_APP_USER", None)
-os.environ.pop("POSTGRES_APP_PASSWORD", None)
 os.environ["UPLOAD_DIR"] = f"{_TMP_DIR}/uploads"
 os.environ["SECRET_KEY"] = "test-secret-key-for-pytest-only-1234567890"
 os.environ["COOKIE_SECURE"] = "false"
@@ -588,3 +585,279 @@ def test_security_hardening_and_admin_user_lifecycle(client: TestClient):
     for item in audit_items:
         assert "filename" not in item["details"]
         assert "source_filename" not in item["details"]
+
+
+def test_workload_aware_auto_selection(client: TestClient):
+    """Автоподбор балансирует нагрузку, выбирая менее загруженного замещающего эксперта."""
+    _login(client, "admin@sirius.ru")
+    all_users = client.get("/admin/users").json()
+    chair_id = next(u["id"] for u in all_users if u["login"] == "chair@sirius.ru")
+    koroleva_id = next(u["id"] for u in all_users if u["login"] == "expert_koroleva@sirius.ru")
+    kara_id = next(u["id"] for u in all_users if u["login"] == "expert_karabelskiy@sirius.ru")
+
+    # Создаём 2 активные заявки на экспертизе с участием Королёвой А.П. (без Синюхина А.Б.)
+    csrf_a = _login(client, "author2@sirius.ru")
+    pub_date = add_working_days(date.today(), 28).isoformat()
+    for idx in range(2):
+        cr = client.post(
+            "/applications",
+            headers={"X-CSRF-Token": csrf_a},
+            json={
+                "title": f"Нагрузочная заявка {idx + 1}",
+                "publication_place": "Конференция Сириус",
+                "publication_date": pub_date,
+                "direction": "Биотехнологии",
+                "pages_count": 3,
+            },
+        )
+        assert cr.status_code == 200
+        aid = cr.json()["id"]
+        client.post(
+            f"/applications/{aid}/files",
+            headers={"X-CSRF-Token": csrf_a},
+            data={"file_kind": "material"},
+            files={"file": (f"load{idx}.docx", _make_docx_bytes("Текст."), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+        )
+        assert client.post(f"/applications/{aid}/generate-author-ref", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+        assert client.post(f"/applications/{aid}/submit", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+        csrf_s = _login(client, "secretary@sirius.ru")
+        assert client.post(f"/applications/{aid}/accept", headers={"X-CSRF-Token": csrf_s}).status_code == 200
+        assert client.put(
+            f"/applications/{aid}/commission",
+            headers={"X-CSRF-Token": csrf_s},
+            json={"expert_ids": [chair_id, koroleva_id, kara_id]},
+        ).status_code == 200
+        csrf_a = _login(client, "author2@sirius.ru")
+
+    # Новая заявка по маршруту Б: автоподбор должен заменить перегруженную Королёву на Синюхина
+    cr_target = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_a},
+        json={
+            "title": "Заявка для проверки балансировки нагрузки",
+            "publication_place": "Журнал Сириус",
+            "publication_date": pub_date,
+            "direction": "Биотехнологии",
+            "pages_count": 3,
+        },
+    )
+    target_id = cr_target.json()["id"]
+    client.post(
+        f"/applications/{target_id}/files",
+        headers={"X-CSRF-Token": csrf_a},
+        data={"file_kind": "material"},
+        files={"file": ("target.docx", _make_docx_bytes("Текст."), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    assert client.post(f"/applications/{target_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+    assert client.post(f"/applications/{target_id}/submit", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+
+    csrf_s = _login(client, "secretary@sirius.ru")
+    assert client.post(f"/applications/{target_id}/accept", headers={"X-CSRF-Token": csrf_s}).status_code == 200
+    preview = client.post(
+        f"/applications/{target_id}/auto-route",
+        headers={"X-CSRF-Token": csrf_s},
+        json={"apply": False},
+    )
+    assert preview.status_code == 200, preview.text
+    suggestion = preview.json()["suggestion"]
+    selected_names = {m["full_name"] for m in suggestion["members"]}
+    assert "Синюхин Андрей Борисович" in selected_names
+    assert "Королёва Анастасия Павловна" not in selected_names
+    assert any("Балансировка нагрузки" in note for note in suggestion["notes"])
+
+
+def test_audit_fixes_self_approve_xml_freshness_ratelimit_doc_and_profile(client: TestClient):
+    """Регрессионные тесты по итогам аудита безопасности:
+    - запрет самоутверждения Председателем своей заявки;
+    - XML-экранирование в ReportLab PDF;
+    - аннулирование авторской справки при правке заявки или загрузке нового файла;
+    - невозможность обхода rate limit через X-Real-IP: testclient;
+    - проверка OLE2-сигнатуры .doc и полного ФИО в профиле.
+    """
+    # 1. Профиль отклоняет неполное ФИО
+    csrf_a = _login(client, "author1@sirius.ru")
+    bad_prof = client.patch(
+        "/auth/profile",
+        headers={"X-CSRF-Token": csrf_a},
+        json={"full_name": "Соколов Иван"},
+    )
+    assert bad_prof.status_code == 400
+
+    # 2. Поддельный .doc без OLE2-сигнатуры отклоняется
+    pub_date = add_working_days(date.today(), 30).isoformat()
+    cr = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_a},
+        json={
+            "title": "Тест R&D <безопасности> & x < y",
+            "publication_place": "Издание <Сириус & Ко>",
+            "publication_date": pub_date,
+            "direction": "Биотехнологии",
+            "pages_count": 2,
+            "is_student_work": True,
+            "supervisor_name": "Петров П.П.",
+        },
+    )
+    assert cr.status_code == 200
+    app_id = cr.json()["id"]
+
+    bad_doc = client.post(
+        f"/applications/{app_id}/files",
+        headers={"X-CSRF-Token": csrf_a},
+        data={"file_kind": "material"},
+        files={"file": ("fake.doc", b"NOT_AN_OLE2_FILE", "application/msword")},
+    )
+    assert bad_doc.status_code == 400
+
+    # 3. Загрузка корректного DOCX со спецсимволами XML и генерация PDF-справки (не падает на < и &)
+    assert (
+        client.post(
+            f"/applications/{app_id}/files",
+            headers={"X-CSRF-Token": csrf_a},
+            data={"file_kind": "material"},
+            files={
+                "file": (
+                    "xml_test.docx",
+                    _make_docx_bytes("Текст."),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        ).status_code
+        == 200
+    )
+    ref_ok = client.post(f"/applications/{app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_a})
+    assert ref_ok.status_code == 200
+    pdf_ref = next(f for f in ref_ok.json()["files"] if f["file_kind"] == "author_ref_pdf")
+    dl_ref = client.get(f"/applications/{app_id}/files/{pdf_ref['id']}/download")
+    assert dl_ref.status_code == 200
+    assert len(PdfReader(io.BytesIO(dl_ref.content)).pages) >= 1
+
+    # 4. После изменения метаданных старая справка аннулируется -> submit 400 до переподписания
+    upd = client.put(
+        f"/applications/{app_id}",
+        headers={"X-CSRF-Token": csrf_a},
+        json={"title": "Обновлённый заголовок R&D & <XML>"},
+    )
+    assert upd.status_code == 200
+    stale_sub = client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf_a})
+    assert stale_sub.status_code == 400
+    assert "справк" in stale_sub.json()["detail"].lower()
+
+    assert client.post(f"/applications/{app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+
+    # 5. Загрузка новой версии материала после справки также аннулирует справку
+    assert (
+        client.post(
+            f"/applications/{app_id}/files",
+            headers={"X-CSRF-Token": csrf_a},
+            data={"file_kind": "material"},
+            files={
+                "file": (
+                    "xml_test_v2.docx",
+                    _make_docx_bytes("Обновлённый текст."),
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                )
+            },
+        ).status_code
+        == 200
+    )
+    stale_sub2 = client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf_a})
+    assert stale_sub2.status_code == 400
+
+    # 6. Самоутверждение Председателем своей заявки запрещено (403)
+    csrf_adm = _login(client, "admin@sirius.ru")
+    chair2_resp = client.post(
+        "/admin/users",
+        headers={"X-CSRF-Token": csrf_adm},
+        json={
+            "login": "chair2_test@sirius.ru",
+            "password": "Chair2Password123!",
+            "full_name": "Иванов Сергей Петрович",
+            "role": "chair",
+            "department": "КВЭК",
+            "position": "Заместитель председателя КВЭК",
+        },
+    )
+    assert chair2_resp.status_code == 200
+    chair2_id = chair2_resp.json()["id"]
+
+    csrf_c = _login(client, "chair@sirius.ru")
+    own_chair = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_c},
+        json={
+            "title": "Собственная статья Председателя",
+            "publication_place": "Журнал Сириус",
+            "publication_date": pub_date,
+            "direction": "Биотехнологии",
+            "pages_count": 3,
+        },
+    )
+    assert own_chair.status_code == 200
+    chair_app_id = own_chair.json()["id"]
+    client.post(
+        f"/applications/{chair_app_id}/files",
+        headers={"X-CSRF-Token": csrf_c},
+        data={"file_kind": "material"},
+        files={
+            "file": (
+                "chair.docx",
+                _make_docx_bytes("Статья председателя."),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert client.post(f"/applications/{chair_app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_c}).status_code == 200
+    assert client.post(f"/applications/{chair_app_id}/submit", headers={"X-CSRF-Token": csrf_c}).status_code == 200
+
+    csrf_s = _login(client, "secretary@sirius.ru")
+    assert client.post(f"/applications/{chair_app_id}/accept", headers={"X-CSRF-Token": csrf_s}).status_code == 200
+    _login(client, "admin@sirius.ru")
+    all_users = client.get("/admin/users").json()
+    e_ids = [
+        chair2_id,
+        next(u["id"] for u in all_users if u["login"] == "expert_karabelskiy@sirius.ru"),
+        next(u["id"] for u in all_users if u["login"] == "expert_koroleva@sirius.ru"),
+    ]
+    csrf_s = _login(client, "secretary@sirius.ru")
+    assert (
+        client.put(
+            f"/applications/{chair_app_id}/commission",
+            headers={"X-CSRF-Token": csrf_s},
+            json={"expert_ids": e_ids},
+        ).status_code
+        == 200
+    )
+    for exp_login, exp_pass in (
+        ("chair2_test@sirius.ru", "Chair2Password123!"),
+        ("expert_karabelskiy@sirius.ru", DEMO_PASS),
+        ("expert_koroleva@sirius.ru", DEMO_PASS),
+    ):
+        csrf_e = _login(client, exp_login, exp_pass)
+        assert (
+            client.post(
+                f"/applications/{chair_app_id}/reviews",
+                headers={"X-CSRF-Token": csrf_e},
+                json={"checkboxes": ["А", "Б"], "motivated_opinion": "ОК <тест>", "decision": "approve"},
+            ).status_code
+            == 200
+        )
+    csrf_s = _login(client, "secretary@sirius.ru")
+    assert client.post(f"/applications/{chair_app_id}/conclusion", headers={"X-CSRF-Token": csrf_s}).status_code == 200
+
+    csrf_c = _login(client, "chair@sirius.ru")
+    self_approve = client.post(f"/applications/{chair_app_id}/approve", headers={"X-CSRF-Token": csrf_c})
+    assert self_approve.status_code == 403
+
+    # 7. Rate limit нельзя обойти заголовком X-Real-IP: testclient
+    hit_429 = False
+    for _ in range(25):
+        rl_resp = client.post(
+            "/auth/login",
+            headers={"X-Test-RateLimit": "1", "X-Real-IP": "testclient"},
+            json={"login": "nobody@sirius.ru", "password": "wrong"},
+        )
+        if rl_resp.status_code == 429:
+            hit_429 = True
+            break
+    assert hit_429 is True

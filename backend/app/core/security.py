@@ -1,5 +1,6 @@
 import hashlib
 import hmac
+import ipaddress
 import json
 import secrets
 import threading
@@ -283,9 +284,14 @@ def _classify_request(method: str, path: str) -> str:
     return "default"
 
 
-def _resolve_client_ip(request: Request) -> str:
+def resolve_client_ip(request: Request) -> str:
     peer_ip = request.client.host if request.client else "unknown"
-    if peer_ip.startswith(("127.", "10.", "172.", "192.168.", "::1")):
+    try:
+        addr = ipaddress.ip_address(peer_ip)
+        is_trusted_proxy = addr.is_private or addr.is_loopback
+    except ValueError:
+        is_trusted_proxy = False
+    if is_trusted_proxy:
         forwarded = request.headers.get("X-Real-IP")
         if forwarded:
             return forwarded.strip()[:64]
@@ -298,15 +304,30 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         self.window_seconds = window_seconds
         self._buckets: dict[tuple[str, str], deque[float]] = defaultdict(deque)
         self._limits = {**_BUCKET_LIMITS, "default": max_requests}
+        self._last_cleanup = time.monotonic()
+
+    def _cleanup_buckets(self, now: float) -> None:
+        if now - self._last_cleanup < self.window_seconds and len(self._buckets) <= 1000:
+            return
+        stale_keys = [
+            k
+            for k, q in self._buckets.items()
+            if not q or now - q[-1] > self.window_seconds
+        ]
+        for k in stale_keys:
+            del self._buckets[k]
+        self._last_cleanup = now
 
     async def dispatch(self, request: Request, call_next: Any):
-        client_ip = _resolve_client_ip(request)
+        client_ip = resolve_client_ip(request)
         test_rl = request.headers.get("X-Test-RateLimit") == "1"
-        if request.url.path != "/health" and (client_ip != "testclient" or test_rl):
+        bypass_for_tests = (settings.APP_ENV == "test") and not test_rl
+        if request.url.path != "/health" and not bypass_for_tests:
             bucket_name = _classify_request(request.method, request.url.path)
             limit = self._limits.get(bucket_name, 300)
             key = (client_ip, bucket_name)
             now = time.monotonic()
+            self._cleanup_buckets(now)
             bucket = self._buckets[key]
             while bucket and now - bucket[0] > self.window_seconds:
                 bucket.popleft()

@@ -26,16 +26,8 @@ def _load_validated_secret_key() -> str:
 
 class Settings:
     def __init__(self) -> None:
+        self.APP_ENV: str = os.getenv("APP_ENV", "production").strip().lower()
         self.DATABASE_URL: str = os.getenv("DATABASE_URL", "sqlite:///./dev.db")
-        self.DATABASE_MIGRATION_URL: str | None = (
-            os.getenv("DATABASE_MIGRATION_URL") or None
-        )
-        self.POSTGRES_APP_USER: str | None = (
-            os.getenv("POSTGRES_APP_USER") or None
-        )
-        self.POSTGRES_APP_PASSWORD: str | None = (
-            os.getenv("POSTGRES_APP_PASSWORD") or None
-        )
         self.SECRET_KEY: str = _load_validated_secret_key()
         self.SESSION_TTL_HOURS: int = int(os.getenv("SESSION_TTL_HOURS", "4"))
         self.DEMO_MODE: bool = os.getenv("DEMO_MODE", "false").lower() == "true"

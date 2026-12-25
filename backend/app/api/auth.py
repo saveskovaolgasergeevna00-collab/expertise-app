@@ -15,6 +15,7 @@ from app.core.security import (
     get_current_user,
     hash_password,
     log_audit,
+    resolve_client_ip,
     verify_csrf,
     verify_password,
 )
@@ -164,7 +165,7 @@ def login(
         )
 
     session_data = _issue_session(response, user, db)
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, user, "LOGIN", "user", user.id, {"login": user.login}, ip)
     db.commit()
     return session_data
@@ -205,7 +206,7 @@ def register(
     db.flush()
 
     session_data = _issue_session(response, user, db)
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         user,
@@ -238,10 +239,13 @@ def update_profile(
     db: Session = Depends(get_db),
 ):
     if payload.full_name is not None:
-        clean_name = payload.full_name.strip()
-        if len(clean_name) < 3:
-            raise HTTPException(status_code=400, detail="ФИО должно содержать не менее 3 символов.")
-        current_user.full_name = clean_name
+        if current_user.role != "admin":
+            current_user.full_name = _validate_full_name(payload.full_name)
+        else:
+            clean_name = payload.full_name.strip()
+            if len(clean_name) < 3:
+                raise HTTPException(status_code=400, detail="ФИО должно содержать не менее 3 символов.")
+            current_user.full_name = clean_name
     if payload.position is not None:
         current_user.position = payload.position.strip()
     if payload.department is not None:
@@ -259,7 +263,7 @@ def update_profile(
             raise HTTPException(status_code=400, detail="Недопустимый статус доступности эксперта.")
         profile.status = payload.expert_status
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -292,7 +296,7 @@ def change_password(
 
     current_user.password_hash = hash_password(payload.new_password)
     current_user.token_version += 1
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "CHANGE_PASSWORD", "user", current_user.id, {}, ip)
     db.commit()
     _issue_session(response, current_user, db)
@@ -312,7 +316,7 @@ def logout(
 
     if user:
         user.token_version += 1
-        ip = request.client.host if request.client else ""
+        ip = resolve_client_ip(request)
         log_audit(db, user, "LOGOUT", "user", user.id, {"user_id": user.id}, ip)
         db.commit()
 

@@ -22,6 +22,8 @@ _CHUNK_SIZE = 65_536
 _MAX_PDF_PAGES_VALIDATE = 250
 _MAX_PDF_PAGES_EXTRACT = 100
 _MAX_EXTRACTED_CHARS = 300_000
+_MAX_DOCX_ZIP_ENTRIES = 500
+_OLE2_MAGIC = b"\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1"
 
 
 async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
@@ -92,13 +94,19 @@ def validate_upload(filename: str, content: bytes) -> tuple[str, str]:
             )
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
-                names = set(zf.namelist())
+                infolist = zf.infolist()
+                if len(infolist) > _MAX_DOCX_ZIP_ENTRIES:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Архив DOCX содержит слишком много вложенных записей.",
+                    )
+                names = {info.filename for info in infolist}
                 if "word/document.xml" not in names:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
                         detail="Архив не является корректным документом DOCX.",
                     )
-                uncompressed = sum(info.file_size for info in zf.infolist())
+                uncompressed = sum(info.file_size for info in infolist)
                 if uncompressed > settings.MAX_UPLOAD_BYTES * 5:
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
@@ -111,6 +119,12 @@ def validate_upload(filename: str, content: bytes) -> tuple[str, str]:
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Поврежденный или некорректный DOCX-файл.",
             ) from exc
+
+    if ext == ".doc" and not content.startswith(_OLE2_MAGIC):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Содержимое файла не соответствует формату DOC.",
+        )
 
     return ext, MIME_BY_EXT[ext]
 

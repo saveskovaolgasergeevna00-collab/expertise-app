@@ -19,6 +19,30 @@ services:
       timeout: 5s
       retries: 10
 
+  db-init:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: "no"
+    depends_on:
+      db:
+        condition: service_healthy
+    command: ["python", "-m", "app.migrate"]
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-ekspertiza_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
+      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-ekspertiza}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
+      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-ekspertiza_app}
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      UPLOAD_DIR: /app/uploads
+      SEED_DATA_DIR: /app/seed_data
+      DEMO_MODE: ${DEMO_MODE:-false}
+      BOOTSTRAP_ADMIN_LOGIN: ${BOOTSTRAP_ADMIN_LOGIN:-}
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-}
+    volumes:
+      - backend_uploads:/app/uploads
+      - ./docs/test-data:/app/seed_data:ro
+
   backend:
     build:
       context: ./backend
@@ -27,11 +51,10 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      db-init:
+        condition: service_completed_successfully
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_APP_USER:-ekspertiza_app}:${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
-      DATABASE_MIGRATION_URL: postgresql+psycopg://${POSTGRES_USER:-ekspertiza}:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-ekspertiza}
-      POSTGRES_APP_USER: ${POSTGRES_APP_USER:-ekspertiza_app}
-      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?Set POSTGRES_APP_PASSWORD in .env}
       SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:3000,http://127.0.0.1:3000}
       UPLOAD_DIR: /app/uploads

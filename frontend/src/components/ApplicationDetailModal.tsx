@@ -25,6 +25,7 @@ import {
   ApplicationDetail,
   CHECKBOX_OPTIONS,
   DirectoryItemInfo,
+  EXPERT_STATUS_LABELS,
   ExpertRegistryItem,
   UserInfo,
 } from '../types/domain';
@@ -535,7 +536,7 @@ export function ApplicationDetailModal({
                 <div className="panel__actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
                   <button
                     type="button"
-                    className="btn btn--secondary btn--sm"
+                    className="btn btn--primary btn--sm"
                     disabled={busy}
                     onClick={() =>
                       void runAction(
@@ -729,7 +730,7 @@ export function ApplicationDetailModal({
                     </div>
                     <button
                       type="button"
-                      className="btn btn--secondary btn--sm"
+                      className="btn btn--danger btn--sm"
                       style={{ marginTop: '0.5rem' }}
                       disabled={busy}
                       onClick={() =>
@@ -797,7 +798,7 @@ export function ApplicationDetailModal({
                       </select>
                       <button
                         type="button"
-                        className="btn btn--secondary btn--sm"
+                        className="btn btn--primary btn--sm"
                         disabled={busy || !selectedDirection}
                         onClick={() =>
                           void runAction(
@@ -827,7 +828,7 @@ export function ApplicationDetailModal({
                             onChange={() => toggleExpert(exp.user_id)}
                           />
                           <span>
-                            {exp.full_name} ({exp.routes}, {exp.status})
+                            {exp.full_name} (Маршрут {exp.routes.replace(/A/g, 'А').replace(/B/g, 'Б')} · {EXPERT_STATUS_LABELS[exp.status] || exp.status} · заявок: {exp.active_load})
                           </span>
                         </label>
                       ))}
@@ -843,7 +844,7 @@ export function ApplicationDetailModal({
                       />
                       <button
                         type="button"
-                        className="btn btn--secondary btn--sm"
+                        className="btn btn--primary btn--sm"
                         disabled={busy}
                         onClick={() =>
                           setConfirmState({

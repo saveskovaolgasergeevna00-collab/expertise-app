@@ -177,7 +177,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
             <div className="form-grid">
               <div className="field field--full">
                 <label className="field-label" htmlFor="reg-name">
-                  Полное ФИО (Фамилия Имя Отчество) *
+                  Полное ФИО (Фамилия Имя Отчество) <span className="required-star">*</span>
                 </label>
                 <input
                   id="reg-name"
@@ -189,7 +189,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
               </div>
               <div className="field field--full">
                 <label className="field-label" htmlFor="reg-email">
-                  Email *
+                  Email <span className="required-star">*</span>
                 </label>
                 <input
                   id="reg-email"
@@ -250,7 +250,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
               )}
               <div className="field">
                 <label className="field-label" htmlFor="reg-pass">
-                  Пароль * (минимум 8 символов)
+                  Пароль <span className="required-star">*</span> (минимум 8 символов)
                 </label>
                 <input
                   id="reg-pass"
@@ -263,7 +263,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
               </div>
               <div className="field">
                 <label className="field-label" htmlFor="reg-pass2">
-                  Повторите пароль *
+                  Повторите пароль <span className="required-star">*</span>
                 </label>
                 <input
                   id="reg-pass2"

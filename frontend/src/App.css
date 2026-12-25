@@ -375,6 +375,11 @@ a {
   color: #b91c1c;
 }
 
+.required-star {
+  color: #dc2626;
+  font-weight: 700;
+}
+
 .input {
   width: 100%;
   padding: 0.55rem 0.75rem;

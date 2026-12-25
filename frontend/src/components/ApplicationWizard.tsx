@@ -264,7 +264,7 @@ export function ApplicationWizard({
         <div className="form-grid">
           <div className="field field--full">
             <label className="field-label" htmlFor="w-title">
-              Название материала *
+              Название материала <span className="required-star">*</span>
             </label>
             <input
               id="w-title"
@@ -329,7 +329,7 @@ export function ApplicationWizard({
 
           <div className="field">
             <label className="field-label" htmlFor="w-date">
-              Планируемая дата публикации * (не менее 15 рабочих дней)
+              Планируемая дата публикации <span className="required-star">*</span> (не менее 15 рабочих дней)
             </label>
             <input
               id="w-date"
@@ -460,7 +460,7 @@ export function ApplicationWizard({
 
           <div className="field field--full">
             <label className="field-label" htmlFor="w-file-mat">
-              Файл материала к открытому опубликованию (DOCX, PDF, TXT) *
+              Файл материала к открытому опубликованию (DOCX, PDF, TXT) <span className="required-star">*</span>
             </label>
             <input
               id="w-file-mat"
@@ -490,7 +490,7 @@ export function ApplicationWizard({
           {language !== 'ru' && (
             <div className="field field--full">
               <label className="field-label" htmlFor="w-file-abs">
-                Реферат / тезисы на русском языке (обязательно для иностранного языка) *
+                Реферат / тезисы на русском языке (обязательно для иностранного языка) <span className="required-star">*</span>
               </label>
               <input
                 id="w-file-abs"

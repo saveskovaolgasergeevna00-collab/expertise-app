@@ -14,6 +14,7 @@ from app.core.security import (
     hash_password,
     log_audit,
     require_roles,
+    resolve_client_ip,
     sanitize_audit_details,
     verify_audit_chain,
     verify_csrf,
@@ -181,7 +182,7 @@ def create_user(
             )
         )
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -254,7 +255,7 @@ def update_user(
     if revoke_session:
         user.token_version += 1
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -316,7 +317,7 @@ def delete_user(
     deleted_role = user.role
     db.delete(user)
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -394,7 +395,7 @@ def update_expert_profile(
     if payload.is_primary is not None:
         profile.is_primary = payload.is_primary
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -423,7 +424,7 @@ def create_directory_item(
     )
     db.add(item)
     db.flush()
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -455,7 +456,7 @@ def update_directory_item(
     if payload.is_active is not None:
         item.is_active = payload.is_active
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         admin_user,
@@ -481,7 +482,7 @@ def delete_directory_item(
         raise HTTPException(status_code=404, detail="Запись справочника не найдена.")
     code = item.code
     db.delete(item)
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, admin_user, "ADMIN_DELETE_DIRECTORY", "directory", item_id, {"code": code}, ip)
     db.commit()
     return {"status": "deleted"}

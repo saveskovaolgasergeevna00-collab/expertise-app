@@ -12,7 +12,7 @@ from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_current_user, log_audit, require_roles, verify_csrf
+from app.core.security import get_current_user, log_audit, require_roles, resolve_client_ip, verify_csrf
 from app.models.models import (
     Application,
     ApplicationFile,
@@ -302,6 +302,12 @@ def _next_file_version(db: Session, app_id: int, file_kind: str) -> int:
     return (cur or 0) + 1
 
 
+def _to_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+
+
 def _validate_submit_requirements(db: Session, app: Application) -> None:
     if not app.title.strip():
         raise HTTPException(status_code=400, detail="Название материала обязательно для заполнения.")
@@ -331,18 +337,46 @@ def _validate_submit_requirements(db: Session, app: Application) -> None:
             detail="Для материалов на иностранном языке обязателен реферат/тезисы на русском языке.",
         )
 
-    has_signed_scan = "author_ref_signed" in kinds
-    has_generated_ref = app.author_ref_signed_at is not None and "author_ref_pdf" in kinds
+    latest_content_at = max(
+        [
+            t
+            for f in files
+            if f.file_kind in ("material", "abstract_ru")
+            and (t := _to_utc(f.created_at)) is not None
+        ],
+        default=None,
+    )
+    app_updated_at = _to_utc(app.updated_at)
+    latest_scan_at = max(
+        [
+            t
+            for f in files
+            if f.file_kind == "author_ref_signed"
+            and (t := _to_utc(f.created_at)) is not None
+        ],
+        default=None,
+    )
+    has_valid_scan = (
+        latest_scan_at is not None
+        and (latest_content_at is None or latest_scan_at >= latest_content_at)
+        and (app_updated_at is None or latest_scan_at >= app_updated_at)
+    )
+    signed_at_utc = _to_utc(app.author_ref_signed_at)
+    has_generated_ref = (
+        signed_at_utc is not None
+        and "author_ref_pdf" in kinds
+        and (latest_content_at is None or signed_at_utc >= latest_content_at)
+    )
     if app.is_student_work:
-        if not (has_signed_scan or (has_generated_ref and bool((app.supervisor_name or "").strip()))):
+        if not (has_valid_scan or (has_generated_ref and bool((app.supervisor_name or "").strip()))):
             raise HTTPException(
                 status_code=400,
-                detail="Для обучающегося необходима подписанная авторская справка с указанием научного руководителя (или подписанный скан).",
+                detail="Для обучающегося необходима актуальная подписанная авторская справка с указанием научного руководителя (переформируйте или загрузите скан после внесения изменений).",
             )
-    elif not (has_signed_scan or has_generated_ref):
+    elif not (has_valid_scan or has_generated_ref):
         raise HTTPException(
             status_code=400,
-            detail="Перед отправкой необходимо сформировать и подписать авторскую справку (или загрузить подписанный скан).",
+            detail="Перед отправкой необходимо сформировать и подписать актуальную авторскую справку (или загрузить обновлённый подписанный скан).",
         )
 
 
@@ -507,7 +541,7 @@ def create_application(
         app.status = "pending"
         app.submitted_at = datetime.now(timezone.utc)
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "CREATE_APPLICATION", "application", app.id, {"status": app.status}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
@@ -574,7 +608,11 @@ def update_application(
     if payload.supervisor_name is not None:
         app.supervisor_name = payload.supervisor_name
 
-    ip = request.client.host if request.client else ""
+    now_utc = datetime.now(timezone.utc)
+    app.author_ref_signed_at = None
+    app.updated_at = now_utc
+
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "UPDATE_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
@@ -622,6 +660,7 @@ async def upload_application_file(
     else:
         final_filename = filename
 
+    now_utc = datetime.now(timezone.utc)
     record = ApplicationFile(
         application_id=app.id,
         file_kind=file_kind,
@@ -633,13 +672,17 @@ async def upload_application_file(
         sha256=sha256,
         uploaded_by=current_user.id,
         signed_by=current_user.full_name if file_kind == "author_ref_signed" else None,
-        signed_at=datetime.now(timezone.utc) if file_kind == "author_ref_signed" else None,
+        signed_at=now_utc if file_kind == "author_ref_signed" else None,
         extracted_text=extracted_text,
+        created_at=now_utc,
     )
     db.add(record)
+    if file_kind in ("material", "abstract_ru"):
+        app.author_ref_signed_at = None
+        app.updated_at = now_utc
     db.flush()
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -724,7 +767,7 @@ def generate_author_ref(
         )
     )
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -759,7 +802,7 @@ def submit_application(
     app.return_reason = None
     app.secretary_comment = None
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "SUBMIT_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
@@ -784,7 +827,7 @@ def withdraw_application(
         )
 
     app.status = "withdrawn"
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "WITHDRAW_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
@@ -806,7 +849,7 @@ def preview_application_file(
     if not f or f.application_id != app.id:
         raise HTTPException(status_code=404, detail="Файл не найден.")
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "PREVIEW_FILE", "application_file", f.id, {"application_id": app.id}, ip)
     db.commit()
 
@@ -917,7 +960,7 @@ def download_application_file(
         )
 
     data = read_stored_file(f.stored_filename)
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "DOWNLOAD_FILE", "application_file", f.id, {"application_id": app.id}, ip)
     db.commit()
 
@@ -953,7 +996,7 @@ def accept_application(
     if not app.review_deadline:
         app.review_deadline = add_working_days(date.today(), 7)
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "ACCEPT_APPLICATION", "application", app.id, {"reg_number": app.reg_number}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
@@ -983,7 +1026,7 @@ def return_application(
     db.query(CommissionAssignment).filter(CommissionAssignment.application_id == app.id).delete()
     db.query(ExpertReview).filter(ExpertReview.application_id == app.id).delete()
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1019,7 +1062,7 @@ def update_application_direction(
     app.direction = clean_dir
     app.route = determine_route(clean_dir)
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1081,7 +1124,7 @@ def auto_route_application(
                     assignment_reason=m["assignment_reason"],
                 )
             )
-        ip = request.client.host if request.client else ""
+        ip = resolve_client_ip(request)
         log_audit(
             db,
             current_user,
@@ -1165,7 +1208,7 @@ def set_commission(
     if payload.start_review and app.status == "accepted":
         app.status = "in_review"
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1264,7 +1307,7 @@ def submit_expert_review(
         }
         app.status = "extra_review" if "Д" in all_codes else "reviews_collected"
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1363,7 +1406,7 @@ def generate_conclusion(
         )
     )
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1385,10 +1428,16 @@ def approve_conclusion(
     db: Session = Depends(get_db),
 ):
     app = db.get(Application, app_id)
-    if not app or not _can_view_application(db, current_user, app):
-        raise HTTPException(status_code=403, detail="Утверждать заключение может только назначенный Председатель КВЭК.")
-    if app.status != "on_signing":
-        raise HTTPException(status_code=400, detail="Заявка не находится на утверждении.")
+    if not app:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+
+    author_user = db.get(User, app.author_id)
+    conflict, conflict_msg = has_conflict_of_interest(current_user, app, author_user)
+    if conflict:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Самоутверждение запрещено Положением: {conflict_msg}.",
+        )
 
     assignments = db.scalars(
         select(CommissionAssignment)
@@ -1396,6 +1445,15 @@ def approve_conclusion(
         .where(CommissionAssignment.application_id == app.id)
     ).all()
     active_ids = [a.expert_id for a in assignments]
+    if not any(a.expert_id == current_user.id and a.role_in_commission == "chair" for a in assignments):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Утверждать заключение может только назначенный Председатель КВЭК.",
+        )
+
+    if app.status != "on_signing":
+        raise HTTPException(status_code=400, detail="Заявка не находится на утверждении.")
+
     reviews = (
         db.scalars(
             select(ExpertReview).where(
@@ -1412,9 +1470,14 @@ def approve_conclusion(
     now = datetime.now(timezone.utc)
     app.chair_signed_at = now
     app.chair_signed_by = current_user.full_name
-    app.status = "rejected" if app.conclusion_decision == "rejected" else "approved"
-
-    author_user = db.get(User, app.author_id)
+    if app.conclusion_decision == "rejected":
+        app.status = "rejected"
+    elif app.conclusion_decision == "extra_review":
+        app.status = "extra_review"
+    elif app.conclusion_decision == "returned":
+        app.status = "returned"
+    else:
+        app.status = "approved"
     comm_users = [a.expert for a in assignments]
 
     pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews)
@@ -1457,7 +1520,7 @@ def approve_conclusion(
         )
     )
 
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(
         db,
         current_user,
@@ -1485,7 +1548,7 @@ def archive_application(
         raise HTTPException(status_code=400, detail="В архив можно передать только завершенную заявку.")
 
     app.status = "archived"
-    ip = request.client.host if request.client else ""
+    ip = resolve_client_ip(request)
     log_audit(db, current_user, "ARCHIVE_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
