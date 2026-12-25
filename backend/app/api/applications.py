@@ -387,6 +387,7 @@ def list_applications(
     search: str | None = None,
     critical_only: bool = False,
     archived_only: bool = False,
+    my_own: bool = False,
     author_id: int | None = None,
     scope: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
@@ -1557,3 +1558,51 @@ def archive_application(
     log_audit(db, current_user, "ARCHIVE_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+import time as _ai_time
+from app.models.models import AiTrainingExample, DirectoryItem
+from app.services.ai_adapter import chat_with_ai
+
+_AI_RATE: dict[int, list[float]] = {}
+
+class AiChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1200)
+
+class AiTrainIn(BaseModel):
+    pattern_note: str = Field(min_length=3, max_length=600)
+
+@router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
+def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    now = _ai_time.time()
+    hist = [t for t in _AI_RATE.get(current_user.id, []) if now - t < 60]
+    if len(hist) >= 6:
+        raise HTTPException(status_code=429, detail="Не более 6 запросов к ИИ в минуту.")
+    hist.append(now)
+    _AI_RATE[current_user.id] = hist
+
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="ИИ доступен только по назначенным вам заявкам.")
+
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+
+    dirs = [d.name for d in db.scalars(select(DirectoryItem).where(DirectoryItem.category == "direction", DirectoryItem.is_active == True)).all()]
+    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:2500] for f in app_obj.files if getattr(f, "extracted_text", None)]
+    examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
+    res = chat_with_ai("\n".join(parts), payload.message.strip(), allowed_directions=dirs, examples=examples)
+    log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
+    db.commit()
+    return res
+
+@router.post("/{app_id}/ai-train", dependencies=[Depends(verify_csrf)])
+def api_ai_train(app_id: int, payload: AiTrainIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="Обучение ИИ доступно только назначенным экспертам.")
+    db.add(AiTrainingExample(pattern_note=payload.pattern_note.strip(), created_by_id=current_user.id))
+    db.flush()
+    total = len(db.scalars(select(AiTrainingExample)).all())
+    log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_id, {"route": "ai"}, request.client.host if request.client else "")
+    db.commit()
+    return {"ok": True, "total_examples": total}

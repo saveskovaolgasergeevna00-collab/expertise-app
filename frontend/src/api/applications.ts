@@ -82,6 +82,7 @@ export async function fetchApplications(params?: {
   search?: string;
   critical_only?: boolean;
   archived_only?: boolean;
+  my_own?: boolean;
   scope?: 'mine' | 'assigned';
 }): Promise<ApplicationSummary[]> {
   const sp = new URLSearchParams();

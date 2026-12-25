@@ -378,13 +378,13 @@ def seed_database(db: Session) -> None:
         author1.id,
     )
 
-    # 3. Заявка с конфликтом интересов эксперта Ненашев А.С. (принята секретарем, готова к автомаршрутизации)
+    # 3. Заявка с конфликтом интересов эксперта Ненашев Андрей Сергеевич (принята секретарем, готова к автомаршрутизации)
     app3 = Application(
         reg_number="ЭК-2026-0002",
         author_id=author1.id,
         title="Тестовая статья с конфликтом интересов эксперта",
         material_type="статья",
-        coauthors_json=json.dumps(["Соколов И.П.", "Ненашев А.С."], ensure_ascii=False),
+        coauthors_json=json.dumps(["Соколов И.П.", "Ненашев Андрей Сергеевич"], ensure_ascii=False),
         editors_json="[]",
         publication_place="Журнал «Вестник учебной робототехники»",
         publication_date=date(2027, 2, 20),
@@ -441,7 +441,7 @@ def seed_database(db: Session) -> None:
         conclusion_reg_number="ЗК-2026-0001",
         conclusion_reg_date=date.today() - timedelta(days=1),
         chair_signed_at=now - timedelta(days=1),
-        chair_signed_by="Денисенко Н.Д.",
+        chair_signed_by="Денисенко Наталья Дмитриевна",
     )
     db.add(app4)
     db.flush()
@@ -512,7 +512,7 @@ def seed_database(db: Session) -> None:
             version=1,
             sha256=pdf_sha,
             uploaded_by=users_by_login["secretary@sirius.ru"].id,
-            signed_by="Денисенко Н.Д.",
+            signed_by="Денисенко Наталья Дмитриевна",
             signed_at=app4.chair_signed_at,
             extracted_text=extract_text_from_bytes("conclusion_3.pdf", pdf_bytes),
         )
@@ -530,7 +530,7 @@ def seed_database(db: Session) -> None:
             version=1,
             sha256=docx_sha,
             uploaded_by=users_by_login["secretary@sirius.ru"].id,
-            signed_by="Денисенко Н.Д.",
+            signed_by="Денисенко Наталья Дмитриевна",
             signed_at=app4.chair_signed_at,
             extracted_text=extract_text_from_bytes("conclusion_3.docx", docx_bytes),
         )

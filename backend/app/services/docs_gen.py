@@ -1,3 +1,11 @@
+def _short_fio(full_name: str) -> str:
+    parts = [p for p in (full_name or "").strip().split() if p]
+    if len(parts) >= 3:
+        return f"{parts[0]} {parts[1][0]}.{parts[2][0]}."
+    if len(parts) == 2:
+        return f"{parts[0]} {parts[1][0]}."
+    return full_name or ""
+
 import glob
 import io
 import json
@@ -199,7 +207,7 @@ def generate_author_reference_docx(
         f"{signed_at.strftime('%d.%m.%Y %H:%M UTC')}"
     )
     if app.is_student_work:
-        sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель (требуется подпись)"
+        sup = _short_fio(app.supervisor_name) or author_user.supervisor_name or "Научный руководитель (требуется подпись)"
         doc.add_paragraph(f"Научный руководитель (для обучающихся): {format_initials(sup)}")
 
     doc.add_paragraph(f"Дата: «{signed_at.strftime('%d')}» {signed_at.strftime('%m.%Y')} г.")
@@ -267,7 +275,7 @@ def generate_author_reference_pdf(
         ),
     ]
     if app.is_student_work:
-        sup = app.supervisor_name or author_user.supervisor_name or "Научный руководитель"
+        sup = _short_fio(app.supervisor_name) or author_user.supervisor_name or "Научный руководитель"
         story.append(Spacer(1, 6))
         story.append(Paragraph(f"Научный руководитель: {_xml(format_initials(sup))}", normal))
 
