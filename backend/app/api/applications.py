@@ -710,15 +710,43 @@ def preview_application_file(
     log_audit(db, current_user, "PREVIEW_FILE", "application_file", f.id, {"application_id": app.id}, ip)
     db.commit()
 
-    return {
-        "id": f.id,
-        "file_kind": f.file_kind,
-        "original_filename": f.original_filename,
-        "mime_type": f.mime_type,
-        "version": f.version,
-        "extracted_text": f.extracted_text or "",
-        "inline_url": f"/applications/{app.id}/files/{f.id}/inline" if f.mime_type == "application/pdf" else None,
-    }
+    is_protected = current_user.role in ("expert", "chair") and f.file_kind in (
+        "material",
+        "abstract_ru",
+    )
+
+    from fastapi.responses import JSONResponse
+
+    return JSONResponse(
+        content={
+            "id": f.id,
+            "file_kind": f.file_kind,
+            "original_filename": f.original_filename,
+            "mime_type": f.mime_type,
+            "version": f.version,
+            "extracted_text": f.extracted_text or "",
+            "inline_url": (
+                None
+                if is_protected
+                else (
+                    f"/applications/{app.id}/files/{f.id}/inline"
+                    if f.mime_type == "application/pdf"
+                    else None
+                )
+            ),
+            "protected": is_protected,
+            "watermark": (
+                f"{current_user.full_name} · {current_user.login}"
+                if is_protected
+                else None
+            ),
+        },
+        headers={
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/{app_id}/files/{file_id}/inline")
@@ -736,6 +764,13 @@ def inline_application_file(
     if not f or f.application_id != app.id:
         raise HTTPException(status_code=404, detail="Файл не найден.")
 
+    # По ТЗ п. 2.4: для эксперта прямое открытие исходного PDF запрещено (без панели сохранения/копирования)
+    if current_user.role in ("expert", "chair") and f.file_kind in ("material", "abstract_ru"):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Прямое открытие исходных файлов материалов экспертом ограничено. Используйте защищенный просмотр.",
+        )
+
     data = read_stored_file(f.stored_filename)
     return Response(
         content=data,
@@ -743,6 +778,8 @@ def inline_application_file(
         headers={
             "Content-Disposition": "inline",
             "X-Content-Type-Options": "nosniff",
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
         },
     )
 

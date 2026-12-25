@@ -265,7 +265,7 @@ export function ProfilePage({
           </section>
 
           {user.role !== 'admin' && (
-            <section className="panel">
+            <section className="panel panel--compact">
               <div className="panel__head">
                 <h2 className="panel__title" style={{ marginBottom: 0 }}>
                   Сводка по моим заявкам
@@ -276,15 +276,15 @@ export function ProfilePage({
                     className="btn btn--secondary btn--sm"
                     onClick={onOpenApplications}
                   >
-                    Перейти к заявкам →
+                    К заявкам →
                   </button>
                 )}
               </div>
               {apps.length === 0 ? (
-                <p className="muted-sm">Заявок пока нет.</p>
+                <p className="muted-sm" style={{ margin: 0 }}>Заявок пока нет.</p>
               ) : (
                 <div className="table-list">
-                  {apps.slice(0, 5).map((a) => (
+                  {apps.slice(0, 3).map((a) => (
                     <div key={a.id} className="table-row">
                       <div className="table-row__main">
                         <div className="table-row__title">{a.title}</div>

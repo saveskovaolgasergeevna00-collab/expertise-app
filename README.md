@@ -45,6 +45,116 @@
 
 ---
 
+## Установка с нуля и быстрый запуск (если ещё не установлены Docker / Git / Node.js)
+
+Ниже приведены готовые команды для чистой системы. Если **Git**, **Node.js** и **Docker** у вас уже установлены — сразу переходите к **Шагу 2** для вашей ОС.
+
+---
+
+### 1. Windows (PowerShell)
+
+**Шаг 1. Установка программ с нуля** (выполните в **PowerShell от имени Администратора**):
+```powershell
+winget install --id Git.Git -e --source winget; winget install --id OpenJS.NodeJS.LTS -e --source winget; winget install --id Docker.DockerDesktop -e --source winget
+```
+> **Важно:** после установки **перезагрузите компьютер**, запустите **Docker Desktop** и дождитесь зелёного статуса `Engine running` в левом нижнем углу.
+
+**Шаг 2. Скачивание, сборка и запуск** (в обычном **PowerShell**):
+```powershell
+git clone https://github.com
+cd expertise-app
+Copy-Item .env.example .env
+cd frontend; npm install --no-audit --no-fund; npm run build; cd ..
+docker compose up -d --build
+Start-Process "http://localhost:3000"
+```
+
+---
+
+### 2. Ubuntu / Debian / Pop!_OS / Linux Mint
+
+**Шаг 1. Установка программ с нуля** (если не установлены):
+```bash
+sudo apt update && sudo apt install -y git curl nodejs npm docker.io docker-compose-v2
+sudo systemctl enable --now docker
+```
+
+**Шаг 2. Скачивание, сборка и запуск:**
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+---
+
+### 3. Fedora / RHEL / CentOS
+
+**Шаг 1. Установка программ с нуля** (если не установлены):
+```bash
+sudo dnf install -y git nodejs npm docker docker-compose
+sudo systemctl enable --now docker
+```
+
+**Шаг 2. Скачивание, сборка и запуск:**
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+---
+
+### 4. Arch Linux / Manjaro / EndeavourOS
+
+**Шаг 1. Установка программ с нуля** (если не установлены):
+```bash
+sudo pacman -Syu --noconfirm git nodejs npm docker docker-compose
+sudo systemctl enable --now docker
+```
+
+**Шаг 2. Скачивание, сборка и запуск:**
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+sudo docker compose up -d --build
+xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+---
+
+### 5. macOS (Терминал)
+
+**Шаг 1. Установка программ с нуля** (через Homebrew, если не установлены):
+```bash
+brew install git node && brew install --cask docker
+```
+> Откройте **Docker Desktop** из папки «Программы» и дождитесь запуска движка.
+
+**Шаг 2. Скачивание, сборка и запуск:**
+```bash
+git clone https://github.com
+cd expertise-app
+cp .env.example .env
+(cd frontend && npm install --no-audit --no-fund && npm run build)
+docker compose up -d --build
+open "http://localhost:3000"
+```
+
+---
+
+> **Подсказка:** если браузер открылся на пару секунд раньше, чем запустились контейнеры, просто нажмите **`F5`** (`Ctrl + R`) на странице `http://localhost:3000`.
+
+---
+
 ## Полная установка и запуск через Docker Compose
 
 ### 1. Клонирование репозитория

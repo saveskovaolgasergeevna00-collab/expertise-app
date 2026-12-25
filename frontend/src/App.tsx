@@ -5,16 +5,29 @@ import { AuthorDashboard } from './pages/AuthorDashboard';
 import { ExpertDashboard } from './pages/ExpertDashboard';
 import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
+import { ProtectedPreviewPage } from './pages/ProtectedPreviewPage';
 import { SecretaryDashboard } from './pages/SecretaryDashboard';
 import { ROLE_LABELS, UserInfo } from './types/domain';
 import './App.css';
 
 const siriusLogo = new URL('./assets/sirius-logo.svg', import.meta.url).href;
 
+function getPreviewParams(): { appId: number; fileId: number } | null {
+  const params = new URLSearchParams(window.location.search);
+  if (params.get('view') !== 'preview') return null;
+  const appId = Number(params.get('appId'));
+  const fileId = Number(params.get('fileId'));
+  if (!Number.isFinite(appId) || appId <= 0 || !Number.isFinite(fileId) || fileId <= 0) {
+    return null;
+  }
+  return { appId, fileId };
+}
+
 export function App() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
   const [section, setSection] = useState<'workspace' | 'profile'>('workspace');
+  const previewParams = getPreviewParams();
 
   useEffect(() => {
     fetchCurrentUser()
@@ -40,6 +53,16 @@ export function App() {
 
   if (!user) {
     return <LoginPage onLoggedIn={handleLoggedIn} />;
+  }
+
+  if (previewParams) {
+    return (
+      <ProtectedPreviewPage
+        appId={previewParams.appId}
+        fileId={previewParams.fileId}
+        user={user}
+      />
+    );
   }
 
   const workspaceLabel =
