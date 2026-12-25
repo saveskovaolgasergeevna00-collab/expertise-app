@@ -213,9 +213,9 @@ def test_m20_conflict_of_interest_and_vacation_routing(client: TestClient):
     assert route_r.status_code == 200, route_r.text
     members = route_r.json()["application"]["commission"]
     names = {m["expert_name"] for m in members}
-    assert "Ненашев А.С." not in names
-    assert "Сазонов А.Э." not in names
-    assert {"Денисенко Н.Д.", "Карабельский А.В.", "Рябикова Т.В."} <= names
+    assert "Ненашев Андрей Сергеевич" not in names
+    assert "Сазонов Алексей Эдуардович" not in names
+    assert {"Денисенко Наталья Дмитриевна", "Карабельский Александр Владимирович", "Рябикова Татьяна Викторовна"} <= names
 
     # Пробуем принудительно добавить Ненашева -> ожидаем 400
     _login(client, "admin@sirius.ru")

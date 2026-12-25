@@ -46,7 +46,7 @@ export function AuthorDashboard({
     setError(null);
     try {
       const [apps, dirs] = await Promise.all([
-        fetchApplications(),
+        fetchApplications({ my_own: true }),
         fetchDirectories(),
       ]);
       setApplications(apps);
