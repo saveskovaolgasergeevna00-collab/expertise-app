@@ -24,19 +24,19 @@ def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None
 
     try:
         req = urllib.request.Request(
-            f"{AI_BASE_URL}/v1/chat/completions",
+            f"{AI_BASE_URL}/api/chat",
             data=json.dumps({
                 "model": AI_MODEL,
                 "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": full_user}],
-                "temperature": 0.25,
+                "stream": False, "options": {"temperature": 0.25},
             }).encode("utf-8"),
             headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=60) as r:
-            ans = json.loads(r.read().decode("utf-8"))["choices"][0]["message"]["content"]
+        with urllib.request.urlopen(req, timeout=120) as r:
+            ans = json.loads(r.read().decode("utf-8"))["message"]["content"]
             return {"provider": f"🟢 Локальная нейросеть {AI_MODEL}", "reply": ans, "is_real_llm": True}
-    except Exception:
+    except Exception as err:
         low = (app_context + " " + user_message).lower()
         findings = [f"• {lbl}: найдены маркеры ({', '.join(m)})." for lbl, w in RULES if (m := [x for x in w if x in low])]
         t_words = _tokenize(app_context + " " + user_message)
@@ -45,7 +45,7 @@ def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None
                 findings.append(f"• Эталон КВЭК: {ex}")
         if not findings:
             findings.append("• Явных маркеров гостайны, списков ФСТЭК и ИС не найдено (пункты А, Б).")
-        findings.append("\n(Сервер Ollama не запущен на ПК, сработал встроенный офлайн-анализатор).")
+        findings.append("\n(Офлайн-режим: {err}).")
         return {"provider": "🟡 Встроенный офлайн-движок", "reply": "\n".join(findings), "is_real_llm": False}
 
 def analyze_sensitive_fragments(text: str, examples: list[str] | None = None) -> dict:
