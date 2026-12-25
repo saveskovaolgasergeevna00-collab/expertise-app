@@ -4,10 +4,14 @@ import { ApplicationDetailModal } from '../components/ApplicationDetailModal';
 import { StatusBadge } from '../components/StatusBadge';
 import { ApplicationSummary, UserInfo } from '../types/domain';
 
-type ExpertFilter = 'all' | 'review' | 'signing' | 'done';
+type ExpertFilter = 'review' | 'evaluated' | 'signing' | 'done' | 'all';
+
+const REVIEW_STAGE_STATUSES = new Set(['in_review', 'extra_review', 'reviews_collected']);
 
 export function ExpertDashboard({ user }: { user: UserInfo }) {
-  const [filter, setFilter] = useState<ExpertFilter>('all');
+  const [filter, setFilter] = useState<ExpertFilter>('review');
+  const [search, setSearch] = useState('');
+  const [sortBy, setSortBy] = useState<'nearest' | 'farthest' | 'newest'>('nearest');
   const [applications, setApplications] = useState<ApplicationSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -17,7 +21,7 @@ export function ExpertDashboard({ user }: { user: UserInfo }) {
     setLoading(true);
     setError(null);
     try {
-      const data = await fetchApplications();
+      const data = await fetchApplications({ scope: 'assigned' });
       setApplications(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки назначенных заявок');
@@ -32,19 +36,36 @@ export function ExpertDashboard({ user }: { user: UserInfo }) {
 
   const counts = useMemo(() => {
     return {
-      all: applications.length,
-      review: applications.filter((a) => ['in_review', 'extra_review', 'reviews_collected'].includes(a.status)).length,
+      review: applications.filter((a) => REVIEW_STAGE_STATUSES.has(a.status) && !a.my_reviewed).length,
+      evaluated: applications.filter((a) => REVIEW_STAGE_STATUSES.has(a.status) && Boolean(a.my_reviewed)).length,
       signing: applications.filter((a) => a.status === 'on_signing').length,
       done: applications.filter((a) => ['approved', 'rejected', 'archived'].includes(a.status)).length,
+      all: applications.length,
     };
   }, [applications]);
 
   const filtered = useMemo(() => {
-    if (filter === 'all') return applications;
-    if (filter === 'review') return applications.filter((a) => ['in_review', 'extra_review', 'reviews_collected'].includes(a.status));
-    if (filter === 'signing') return applications.filter((a) => a.status === 'on_signing');
-    return applications.filter((a) => ['approved', 'rejected', 'archived'].includes(a.status));
-  }, [applications, filter]);
+    const q = search.trim().toLowerCase();
+    const list = applications.filter((a) => {
+      if (filter === 'review' && (!REVIEW_STAGE_STATUSES.has(a.status) || Boolean(a.my_reviewed))) return false;
+      if (filter === 'evaluated' && (!REVIEW_STAGE_STATUSES.has(a.status) || !a.my_reviewed)) return false;
+      if (filter === 'signing' && a.status !== 'on_signing') return false;
+      if (filter === 'done' && !['approved', 'rejected', 'archived'].includes(a.status)) return false;
+      if (q) {
+        const hit =
+          a.title.toLowerCase().includes(q) ||
+          (a.reg_number && a.reg_number.toLowerCase().includes(q)) ||
+          (a.author_name && a.author_name.toLowerCase().includes(q));
+        if (!hit) return false;
+      }
+      return true;
+    });
+    return [...list].sort((a, b) => {
+      if (sortBy === 'newest') return b.id - a.id;
+      const cmp = a.publication_date.localeCompare(b.publication_date);
+      return sortBy === 'nearest' ? cmp : -cmp;
+    });
+  }, [applications, filter, search, sortBy]);
 
   return (
     <div className="dashboard">
@@ -76,17 +97,17 @@ export function ExpertDashboard({ user }: { user: UserInfo }) {
           <div className="kpi-pills">
             <button
               type="button"
-              className={`kpi-pill${filter === 'all' ? ' kpi-pill--active' : ''}`}
-              onClick={() => setFilter('all')}
-            >
-              Все назначенные <span className="kpi-pill__count">{counts.all}</span>
-            </button>
-            <button
-              type="button"
               className={`kpi-pill${filter === 'review' ? ' kpi-pill--active' : ''}`}
               onClick={() => setFilter('review')}
             >
               Ожидают оценки <span className="kpi-pill__count">{counts.review}</span>
+            </button>
+            <button
+              type="button"
+              className={`kpi-pill${filter === 'evaluated' ? ' kpi-pill--active' : ''}`}
+              onClick={() => setFilter('evaluated')}
+            >
+              Оценены мной <span className="kpi-pill__count">{counts.evaluated}</span>
             </button>
             {user.role === 'chair' && (
               <button
@@ -104,7 +125,33 @@ export function ExpertDashboard({ user }: { user: UserInfo }) {
             >
               Завершенные <span className="kpi-pill__count">{counts.done}</span>
             </button>
+            <button
+              type="button"
+              className={`kpi-pill${filter === 'all' ? ' kpi-pill--active' : ''}`}
+              onClick={() => setFilter('all')}
+            >
+              Все назначенные <span className="kpi-pill__count">{counts.all}</span>
+            </button>
           </div>
+        </div>
+
+        <div className="filters-bar">
+          <input
+            className="input"
+            placeholder="Поиск по названию, номеру, автору…"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <select
+            className="input"
+            aria-label="Сортировка"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'nearest' | 'farthest' | 'newest')}
+          >
+            <option value="nearest">Ближайший срок публикации</option>
+            <option value="farthest">Поздний срок публикации</option>
+            <option value="newest">Сначала новые заявки</option>
+          </select>
         </div>
 
         {error && <div className="alert alert--error">{error}</div>}

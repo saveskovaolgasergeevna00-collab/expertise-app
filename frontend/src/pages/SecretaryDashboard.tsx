@@ -8,13 +8,11 @@ import {
   UserInfo,
 } from '../types/domain';
 
-const ARCHIVE_STATUSES = new Set(['approved', 'rejected', 'archived']);
-
 export function SecretaryDashboard({ user }: { user: UserInfo }) {
-  const [tab, setTab] = useState<'active' | 'archive'>('active');
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState('');
   const [routeFilter, setRouteFilter] = useState('');
+  const [sortBy, setSortBy] = useState<'nearest' | 'farthest' | 'newest'>('nearest');
   const [criticalOnly, setCriticalOnly] = useState(false);
   const [allApplications, setAllApplications] = useState<ApplicationSummary[]>([]);
   const [loading, setLoading] = useState(true);
@@ -54,19 +52,16 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
 
   const counts = useMemo(() => {
     return {
-      active: allApplications.filter((a) => !ARCHIVE_STATUSES.has(a.status)).length,
       pending: allApplications.filter((a) => a.status === 'pending').length,
-      in_review: allApplications.filter((a) => a.status === 'in_review').length,
-      critical: reminders.length,
-      archive: allApplications.filter((a) => ARCHIVE_STATUSES.has(a.status)).length,
+      accepted: allApplications.filter((a) => a.status === 'accepted').length,
+      reviews_collected: allApplications.filter((a) => a.status === 'reviews_collected').length,
     };
-  }, [allApplications, reminders]);
+  }, [allApplications]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return allApplications.filter((app) => {
-      if (tab === 'archive' && !ARCHIVE_STATUSES.has(app.status)) return false;
-      if (tab === 'active' && statusFilter && app.status !== statusFilter) return false;
+    const list = allApplications.filter((app) => {
+      if (statusFilter && app.status !== statusFilter) return false;
       if (routeFilter && app.route !== routeFilter) return false;
       if (criticalOnly && !app.is_deadline_critical) return false;
       if (q) {
@@ -78,7 +73,12 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
       }
       return true;
     });
-  }, [allApplications, tab, statusFilter, routeFilter, criticalOnly, search]);
+    return [...list].sort((a, b) => {
+      if (sortBy === 'newest') return b.id - a.id;
+      const cmp = a.publication_date.localeCompare(b.publication_date);
+      return sortBy === 'nearest' ? cmp : -cmp;
+    });
+  }, [allApplications, statusFilter, routeFilter, criticalOnly, search, sortBy]);
 
   return (
     <div className="dashboard">
@@ -105,58 +105,26 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
           <div className="kpi-pills">
             <button
               type="button"
-              className={`kpi-pill${tab === 'active' && !statusFilter && !criticalOnly ? ' kpi-pill--active' : ''}`}
-              onClick={() => {
-                setTab('active');
-                setStatusFilter('');
-                setCriticalOnly(false);
-              }}
-            >
-              Все заявки <span className="kpi-pill__count">{allApplications.length}</span>
-            </button>
-            <button
-              type="button"
-              className={`kpi-pill${tab === 'active' && statusFilter === 'pending' ? ' kpi-pill--active' : ''}`}
-              onClick={() => {
-                setTab('active');
-                setStatusFilter('pending');
-                setCriticalOnly(false);
-              }}
+              className={`kpi-pill${statusFilter === 'pending' ? ' kpi-pill--active' : ''}`}
+              onClick={() => setStatusFilter((prev) => (prev === 'pending' ? '' : 'pending'))}
             >
               На проверке <span className="kpi-pill__count">{counts.pending}</span>
             </button>
             <button
               type="button"
-              className={`kpi-pill${tab === 'active' && statusFilter === 'in_review' ? ' kpi-pill--active' : ''}`}
-              onClick={() => {
-                setTab('active');
-                setStatusFilter('in_review');
-                setCriticalOnly(false);
-              }}
+              className={`kpi-pill${statusFilter === 'accepted' ? ' kpi-pill--active' : ''}`}
+              onClick={() => setStatusFilter((prev) => (prev === 'accepted' ? '' : 'accepted'))}
             >
-              На экспертизе <span className="kpi-pill__count">{counts.in_review}</span>
+              Принята <span className="kpi-pill__count">{counts.accepted}</span>
             </button>
             <button
               type="button"
-              className={`kpi-pill${tab === 'active' && criticalOnly ? ' kpi-pill--active' : ''}`}
-              onClick={() => {
-                setTab('active');
-                setStatusFilter('');
-                setCriticalOnly(true);
-              }}
+              className={`kpi-pill${statusFilter === 'reviews_collected' ? ' kpi-pill--active' : ''}`}
+              onClick={() =>
+                setStatusFilter((prev) => (prev === 'reviews_collected' ? '' : 'reviews_collected'))
+              }
             >
-              Критичный срок <span className="kpi-pill__count">{counts.critical}</span>
-            </button>
-            <button
-              type="button"
-              className={`kpi-pill${tab === 'archive' ? ' kpi-pill--active' : ''}`}
-              onClick={() => {
-                setTab('archive');
-                setStatusFilter('');
-                setCriticalOnly(false);
-              }}
-            >
-              Утвержденные и архив <span className="kpi-pill__count">{counts.archive}</span>
+              Заключения собраны <span className="kpi-pill__count">{counts.reviews_collected}</span>
             </button>
           </div>
           <button type="button" className="btn btn--secondary btn--sm" onClick={() => void loadData()}>
@@ -171,22 +139,20 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
-          {tab === 'active' && (
-            <select
-              className="input"
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-            >
-              <option value="">Все статусы</option>
-              {Object.entries(APPLICATION_STATUS_LABELS)
-                .filter(([k]) => k !== 'draft')
-                .map(([k, v]) => (
-                  <option key={k} value={k}>
-                    {v}
-                  </option>
-                ))}
-            </select>
-          )}
+          <select
+            className="input"
+            value={statusFilter}
+            onChange={(e) => setStatusFilter(e.target.value)}
+          >
+            <option value="">Все статусы</option>
+            {Object.entries(APPLICATION_STATUS_LABELS)
+              .filter(([k]) => k !== 'draft')
+              .map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
+                </option>
+              ))}
+          </select>
           <select
             className="input"
             value={routeFilter}
@@ -195,6 +161,16 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
             <option value="">Все маршруты</option>
             <option value="A">Маршрут А (Робототехника)</option>
             <option value="B">Маршрут Б (Остальные)</option>
+          </select>
+          <select
+            className="input"
+            aria-label="Сортировка"
+            value={sortBy}
+            onChange={(e) => setSortBy(e.target.value as 'nearest' | 'farthest' | 'newest')}
+          >
+            <option value="nearest">Ближайший срок публикации</option>
+            <option value="farthest">Поздний срок публикации</option>
+            <option value="newest">Сначала новые заявки</option>
           </select>
           <label className="checkbox-label">
             <input

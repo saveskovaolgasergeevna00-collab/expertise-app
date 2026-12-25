@@ -6,9 +6,14 @@ import tempfile
 # Изолируем БД и загрузки до импорта приложения
 _TMP_DIR = tempfile.mkdtemp(prefix="ekspertiza_test_")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP_DIR}/test.db"
+os.environ["DATABASE_MIGRATION_URL"] = os.environ["DATABASE_URL"]
+os.environ.pop("POSTGRES_APP_USER", None)
+os.environ.pop("POSTGRES_APP_PASSWORD", None)
 os.environ["UPLOAD_DIR"] = f"{_TMP_DIR}/uploads"
 os.environ["SECRET_KEY"] = "test-secret-key-for-pytest-only-1234567890"
 os.environ["COOKIE_SECURE"] = "false"
+os.environ["DEMO_MODE"] = "true"
+os.environ["APP_ENV"] = "test"
 
 from docx import Document  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
@@ -57,6 +62,14 @@ def test_auth_login_register_and_personal_cabinet(client: TestClient):
     bad = client.post("/auth/login", json={"login": "author1@sirius.ru", "password": "wrong-password"})
     assert bad.status_code == 401
 
+    # Регистрация с неполным ФИО (2 слова или инициалы) -> 400
+    for short_name in ("Иванов Иван", "Иванов И. И."):
+        short_reg = client.post(
+            "/auth/register",
+            json={"login": "shortfio@sirius.ru", "password": "MyPassword123!", "full_name": short_name},
+        )
+        assert short_reg.status_code == 400
+
     # Регистрация нового автора с коротким паролем -> 400
     bad_reg = client.post(
         "/auth/register",
@@ -84,7 +97,7 @@ def test_auth_login_register_and_personal_cabinet(client: TestClient):
     # Повторная регистрация тем же логином -> 409
     dup = client.post(
         "/auth/register",
-        json={"login": "newuser@sirius.ru", "password": "MyPassword123!", "full_name": "Дубликат"},
+        json={"login": "newuser@sirius.ru", "password": "MyPassword123!", "full_name": "Дубликат Автор Тестовый"},
     )
     assert dup.status_code == 409
 
@@ -96,6 +109,14 @@ def test_auth_login_register_and_personal_cabinet(client: TestClient):
     )
     assert prof.status_code == 200
     assert prof.json()["full_name"] == "Новый Автор Обновленный"
+
+    # Личный кабинет: смена пароля на такой же -> 400
+    same_pwd = client.post(
+        "/auth/change-password",
+        headers={"X-CSRF-Token": csrf},
+        json={"current_password": "MyPassword123!", "new_password": "MyPassword123!"},
+    )
+    assert same_pwd.status_code == 400
 
     # Личный кабинет: смена пароля
     chg = client.post(
@@ -186,6 +207,12 @@ def test_foreign_language_requires_ru_abstract(client: TestClient):
         data={"file_kind": "abstract_ru"},
         files={"file": ("ru.docx", _make_docx_bytes("Реферат на русском языке."), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
     )
+    # Без подписанной авторской справки отправка блокируется (I-009)
+    no_ref = client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf})
+    assert no_ref.status_code == 400
+    assert "авторск" in no_ref.json()["detail"].lower()
+
+    assert client.post(f"/applications/{app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf}).status_code == 200
     ok_sub = client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf})
     assert ok_sub.status_code == 200
     assert ok_sub.json()["status"] == "pending"
@@ -213,9 +240,13 @@ def test_m20_conflict_of_interest_and_vacation_routing(client: TestClient):
     assert route_r.status_code == 200, route_r.text
     members = route_r.json()["application"]["commission"]
     names = {m["expert_name"] for m in members}
-    assert "Ненашев А.С." not in names
-    assert "Сазонов А.Э." not in names
-    assert {"Денисенко Н.Д.", "Карабельский А.В.", "Рябикова Т.В."} <= names
+    assert "Ненашев Анатолий Сергеевич" not in names
+    assert "Сазонов Алексей Эдуардович" not in names
+    assert {
+        "Денисенко Наталья Дмитриевна",
+        "Карабельский Александр Владимирович",
+        "Рябикова Татьяна Владимировна",
+    } <= names
 
     # Пробуем принудительно добавить Ненашева -> ожидаем 400
     _login(client, "admin@sirius.ru")
@@ -310,7 +341,15 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
     assert routed["status"] == "in_review"
     assert len(routed["commission"]) == 3
 
-    for exp_login in ["expert_rob@sirius.ru", "expert_karabelskiy@sirius.ru", "chair@sirius.ru"]:
+    # До оценки: у эксперта my_reviewed == False, все 3 эксперта ещё не подтвердили
+    _login(client, "expert_rob@sirius.ru")
+    exp_list_before = client.get("/applications").json()
+    target_before = next(a for a in exp_list_before if a["id"] == app_id)
+    assert target_before["my_reviewed"] is False
+    assert len(target_before["expert_statuses"]) == 3
+    assert all(not s["reviewed"] for s in target_before["expert_statuses"])
+
+    for idx, exp_login in enumerate(["expert_rob@sirius.ru", "expert_karabelskiy@sirius.ru", "chair@sirius.ru"]):
         csrf_e = _login(client, exp_login)
         rev_r = client.post(
             f"/applications/{app_id}/reviews",
@@ -318,6 +357,18 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
             json={"checkboxes": ["А", "Б"], "motivated_opinion": "Ограничений нет.", "decision": "approve"},
         )
         assert rev_r.status_code == 200
+        if idx == 0:
+            # После оценки первым экспертом у него my_reviewed == True, у остальных — False
+            exp1_list = client.get("/applications").json()
+            target_after1 = next(a for a in exp1_list if a["id"] == app_id)
+            assert target_after1["my_reviewed"] is True
+            assert sum(1 for s in target_after1["expert_statuses"] if s["reviewed"]) == 1
+            assert any(s["reviewed"] and s["decision"] == "approve" for s in target_after1["expert_statuses"])
+
+            _login(client, "expert_karabelskiy@sirius.ru")
+            exp2_list = client.get("/applications").json()
+            target_for_exp2 = next(a for a in exp2_list if a["id"] == app_id)
+            assert target_for_exp2["my_reviewed"] is False
 
     csrf_s = _login(client, "secretary@sirius.ru")
     conc_r = client.post(f"/applications/{app_id}/conclusion", headers={"X-CSRF-Token": csrf_s})
@@ -379,3 +430,161 @@ def test_infosec_file_validation_and_csrf(client: TestClient):
     audit = client.get("/admin/audit").json()
     assert audit["chain_valid"] is True
     assert len(audit["items"]) > 0
+
+
+def test_dual_roles_self_review_block_sick_leave_and_naming(client: TestClient):
+    _login(client, "admin@sirius.ru")
+    users = client.get("/admin/users").json()
+    nenashev = next(u for u in users if u["login"] == "expert_rob@sirius.ru")
+
+    # 1. Эксперт Ненашев подает СОБСТВЕННУЮ статью как автор (без доп. ролей, с осмысленным именем файла)
+    csrf_exp = _login(client, "expert_rob@sirius.ru")
+    pub_date = add_working_days(date.today(), 22).isoformat()
+    create_r = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_exp},
+        json={
+            "title": "Собственная статья эксперта по робототехнике",
+            "publication_place": "Конференция Сириус",
+            "publication_date": pub_date,
+            "direction": "Математическая робототехника",
+            "pages_count": 3,
+        },
+    )
+    assert create_r.status_code == 200, create_r.text
+    own_app_id = create_r.json()["id"]
+
+    up_r = client.post(
+        f"/applications/{own_app_id}/files",
+        headers={"X-CSRF-Token": csrf_exp},
+        data={"file_kind": "material", "auto_rename": "true"},
+        files={
+            "file": (
+                "draft_final_123.docx",
+                _make_docx_bytes("Статья самого эксперта."),
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
+        },
+    )
+    assert up_r.status_code == 200
+    assert "Материал_Ненашев_v1.docx" in up_r.json()["original_filename"]
+
+    assert client.post(f"/applications/{own_app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_exp}).status_code == 200
+    assert client.post(f"/applications/{own_app_id}/submit", headers={"X-CSRF-Token": csrf_exp}).status_code == 200
+
+    # Эксперт видит свою заявку через scope=mine
+    mine = client.get("/applications?scope=mine").json()
+    assert any(a["id"] == own_app_id for a in mine)
+
+    # Попытка самоэкспертизы напрямую -> 403
+    self_rev = client.post(
+        f"/applications/{own_app_id}/reviews",
+        headers={"X-CSRF-Token": csrf_exp},
+        json={"checkboxes": ["А", "Б"], "motivated_opinion": "Одобряю себе", "decision": "approve"},
+    )
+    assert self_rev.status_code == 403
+
+    # 3. Больничный (sick_leave) учитывается в автомаршрутизации
+    csrf_kar = _login(client, "expert_karabelskiy@sirius.ru")
+    assert client.patch("/auth/profile", headers={"X-CSRF-Token": csrf_kar}, json={"expert_status": "sick_leave"}).status_code == 200
+
+    # 4. Секретарь запускает автоподбор: автор-эксперт Ненашев автоматически исключен по user_id
+    csrf_sec = _login(client, "secretary@sirius.ru")
+    assert client.post(f"/applications/{own_app_id}/accept", headers={"X-CSRF-Token": csrf_sec}).status_code == 200
+    route_r = client.post(
+        f"/applications/{own_app_id}/auto-route",
+        headers={"X-CSRF-Token": csrf_sec},
+        json={"apply": True},
+    )
+    assert route_r.status_code == 200, route_r.text
+    member_ids = {m["expert_id"] for m in route_r.json()["application"]["commission"]}
+    assert nenashev["id"] not in member_ids
+
+    # 5. Проверяем, что в составе комиссии передаются полные ФИО и email
+    comm = route_r.json()["application"]["commission"]
+    assert all(m.get("expert_login") for m in comm)
+    assert any(m["expert_name"] == "Денисенко Наталья Дмитриевна" for m in comm)
+
+    # Возвращаем Карабельскому статус available
+    csrf_kar = _login(client, "expert_karabelskiy@sirius.ru")
+    client.patch("/auth/profile", headers={"X-CSRF-Token": csrf_kar}, json={"expert_status": "available"})
+
+
+def test_security_hardening_and_admin_user_lifecycle(client: TestClient):
+    # I-005: /auth/demo-accounts не выдает новых зарегистрированных пользователей из БД
+    demo_logins = {a["login"] for a in client.get("/auth/demo-accounts").json()}
+    assert "newuser@sirius.ru" not in demo_logins
+
+    # I-007: /auth/login не отдает access_token в JSON, а logout отзывает старую cookie
+    login_r = client.post("/auth/login", json={"login": "author1@sirius.ru", "password": DEMO_PASS})
+    assert login_r.status_code == 200
+    assert "access_token" not in login_r.json()
+    csrf_a = login_r.json()["csrf_token"]
+    old_session = client.cookies.get("sirius_session")
+    assert old_session
+
+    assert client.post("/auth/logout", headers={"X-CSRF-Token": csrf_a}).status_code == 200
+    stale_r = client.get("/auth/me", cookies={"sirius_session": old_session})
+    assert stale_r.status_code == 401
+
+    # I-004: нельзя запускать автоподбор на непринятую (pending) заявку
+    csrf_a = _login(client, "author1@sirius.ru")
+    pub_date = add_working_days(date.today(), 22).isoformat()
+    app_id = client.post(
+        "/applications",
+        headers={"X-CSRF-Token": csrf_a},
+        json={"title": "Тест стадий", "publication_date": pub_date},
+    ).json()["id"]
+    client.post(
+        f"/applications/{app_id}/files",
+        headers={"X-CSRF-Token": csrf_a},
+        data={"file_kind": "material"},
+        files={"file": ("doc.docx", _make_docx_bytes("Текст."), "application/vnd.openxmlformats-officedocument.wordprocessingml.document")},
+    )
+    client.post(f"/applications/{app_id}/generate-author-ref", headers={"X-CSRF-Token": csrf_a})
+    client.post(f"/applications/{app_id}/submit", headers={"X-CSRF-Token": csrf_a})
+
+    csrf_sec = _login(client, "secretary@sirius.ru")
+    early_route = client.post(
+        f"/applications/{app_id}/auto-route",
+        headers={"X-CSRF-Token": csrf_sec},
+        json={"apply": True},
+    )
+    assert early_route.status_code == 400
+
+    # I-018: Cache-Control: no-store на выгрузках
+    csv_r = client.get("/applications/export/csv")
+    assert csv_r.status_code == 200
+    assert "no-store" in csv_r.headers.get("cache-control", "")
+
+    # Фильтр по роли и удаление учетной записи администратором
+    csrf_adm = _login(client, "admin@sirius.ru")
+    experts_only = client.get("/admin/users?role=expert").json()
+    assert len(experts_only) > 0 and all(u["role"] == "expert" for u in experts_only)
+
+    # Нельзя удалить себя или пользователя с заявками
+    me_adm = client.get("/auth/me").json()
+    assert client.delete(f"/admin/users/{me_adm['id']}", headers={"X-CSRF-Token": csrf_adm}).status_code == 400
+    a1 = next(u for u in client.get("/admin/users?role=author").json() if u["login"] == "author1@sirius.ru")
+    assert client.delete(f"/admin/users/{a1['id']}", headers={"X-CSRF-Token": csrf_adm}).status_code == 400
+
+    # Можно создать и удалить неиспользуемую учетку
+    created = client.post(
+        "/admin/users",
+        headers={"X-CSRF-Token": csrf_adm},
+        json={
+            "login": "temp_user@sirius.ru",
+            "password": "TempPassword123!",
+            "full_name": "Временный Пользователь Тест",
+            "role": "author",
+        },
+    )
+    assert created.status_code == 200
+    temp_id = created.json()["id"]
+    assert client.delete(f"/admin/users/{temp_id}", headers={"X-CSRF-Token": csrf_adm}).status_code == 200
+
+    # I-014: в журнале аудита нет исходных имен файлов
+    audit_items = client.get("/admin/audit").json()["items"]
+    for item in audit_items:
+        assert "filename" not in item["details"]
+        assert "source_filename" not in item["details"]

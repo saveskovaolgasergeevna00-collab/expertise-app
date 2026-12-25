@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.security import hash_password, log_audit
+import os
 from app.models.models import (
     Application,
     ApplicationFile,
@@ -60,124 +61,105 @@ def _attach_seed_file(
     )
 
 
-def seed_database(db: Session) -> None:
-    if db.scalar(select(User.id).limit(1)) is not None:
+DEMO_USERS_SPEC: list[dict] = [
+    {
+        "login": "author1@sirius.ru",
+        "full_name": "Соколов Иван Петрович",
+        "role": "author",
+        "position": "Обучающийся магистратуры",
+        "department": "Научный центр информационных технологий и ИИ",
+        "is_student": True,
+        "supervisor_name": "Петров П.П.",
+    },
+    {
+        "login": "author2@sirius.ru",
+        "full_name": "Морозова Анна Сергеевна",
+        "role": "author",
+        "position": "Научный сотрудник",
+        "department": "Научный центр генетики и наук о жизни",
+        "is_student": False,
+    },
+    {
+        "login": "secretary@sirius.ru",
+        "full_name": "Евсеева Елена Викторовна",
+        "role": "secretary",
+        "position": "Секретарь КВЭК",
+        "department": "Управление науки и инноваций",
+    },
+    {
+        "login": "chair@sirius.ru",
+        "full_name": "Денисенко Наталья Дмитриевна",
+        "role": "chair",
+        "position": "Руководитель центра ИС и передачи технологий (Председатель КВЭК)",
+        "department": "Центр интеллектуальной собственности",
+    },
+    {
+        "login": "expert_vac@sirius.ru",
+        "full_name": "Сазонов Алексей Эдуардович",
+        "role": "expert",
+        "position": "Директор научного центра промышленных и аграрных биотехнологий",
+        "department": "НЦ промышленных и аграрных биотехнологий",
+    },
+    {
+        "login": "expert_karabelskiy@sirius.ru",
+        "full_name": "Карабельский Александр Владимирович",
+        "role": "expert",
+        "position": "Научный руководитель научного центра трансляционной медицины",
+        "department": "НЦ трансляционной медицины",
+    },
+    {
+        "login": "expert_rob@sirius.ru",
+        "full_name": "Ненашев Анатолий Сергеевич",
+        "role": "expert",
+        "position": "Доцент",
+        "department": "НЦ информационных технологий и искусственного интеллекта",
+    },
+    {
+        "login": "expert_ryabikova@sirius.ru",
+        "full_name": "Рябикова Татьяна Владимировна",
+        "role": "expert",
+        "position": "Специалист-исследователь",
+        "department": "НЦ информационных технологий и искусственного интеллекта",
+    },
+    {
+        "login": "expert_koroleva@sirius.ru",
+        "full_name": "Королёва Анастасия Павловна",
+        "role": "expert",
+        "position": "Руководитель группы",
+        "department": "НЦ информационных технологий и искусственного интеллекта",
+    },
+    {
+        "login": "expert_sinyukhin@sirius.ru",
+        "full_name": "Синюхин Андрей Борисович",
+        "role": "expert",
+        "position": "Руководитель проекта",
+        "department": "НЦ информационных технологий и искусственного интеллекта",
+    },
+    {
+        "login": "admin@sirius.ru",
+        "full_name": "Администратор Системы",
+        "role": "admin",
+        "position": "Администратор ИС",
+        "department": "Департамент информационных технологий",
+    },
+]
+
+DEMO_ACCOUNTS_CATALOG: list[dict[str, str]] = [
+    {
+        "login": u["login"],
+        "full_name": u["full_name"],
+        "role": u["role"],
+        "position": u.get("position", ""),
+        "department": u.get("department", ""),
+    }
+    for u in DEMO_USERS_SPEC
+]
+
+
+def _seed_directories(db: Session) -> None:
+    if db.scalar(select(DirectoryItem.id).limit(1)) is not None:
         return
 
-    users_spec = [
-        {
-            "login": "author1@sirius.ru",
-            "full_name": "Соколов Иван Петрович",
-            "role": "author",
-            "position": "Обучающийся магистратуры",
-            "department": "Научный центр информационных технологий и ИИ",
-            "is_student": True,
-            "supervisor_name": "Петров П.П.",
-        },
-        {
-            "login": "author2@sirius.ru",
-            "full_name": "Морозова Анна Сергеевна",
-            "role": "author",
-            "position": "Научный сотрудник",
-            "department": "Научный центр генетики и наук о жизни",
-            "is_student": False,
-        },
-        {
-            "login": "secretary@sirius.ru",
-            "full_name": "Евсеева Елена Викторовна",
-            "role": "secretary",
-            "position": "Секретарь КВЭК",
-            "department": "Управление науки и инноваций",
-        },
-        {
-            "login": "chair@sirius.ru",
-            "full_name": "Денисенко Н.Д.",
-            "role": "chair",
-            "position": "Руководитель центра ИС и передачи технологий (Председатель КВЭК)",
-            "department": "Центр интеллектуальной собственности",
-        },
-        {
-            "login": "expert_vac@sirius.ru",
-            "full_name": "Сазонов А.Э.",
-            "role": "expert",
-            "position": "Директор научного центра промышленных и аграрных биотехнологий",
-            "department": "НЦ промышленных и аграрных биотехнологий",
-        },
-        {
-            "login": "expert_karabelskiy@sirius.ru",
-            "full_name": "Карабельский А.В.",
-            "role": "expert",
-            "position": "Научный руководитель научного центра трансляционной медицины",
-            "department": "НЦ трансляционной медицины",
-        },
-        {
-            "login": "expert_rob@sirius.ru",
-            "full_name": "Ненашев А.С.",
-            "role": "expert",
-            "position": "Доцент",
-            "department": "НЦ информационных технологий и искусственного интеллекта",
-        },
-        {
-            "login": "expert_ryabikova@sirius.ru",
-            "full_name": "Рябикова Т.В.",
-            "role": "expert",
-            "position": "Специалист-исследователь",
-            "department": "НЦ информационных технологий и искусственного интеллекта",
-        },
-        {
-            "login": "expert_koroleva@sirius.ru",
-            "full_name": "Королева А.П.",
-            "role": "expert",
-            "position": "Руководитель группы",
-            "department": "НЦ информационных технологий и искусственного интеллекта",
-        },
-        {
-            "login": "expert_sinyukhin@sirius.ru",
-            "full_name": "Синюхин А.Б.",
-            "role": "expert",
-            "position": "Руководитель проекта",
-            "department": "НЦ информационных технологий и искусственного интеллекта",
-        },
-        {
-            "login": "admin@sirius.ru",
-            "full_name": "Администратор Системы",
-            "role": "admin",
-            "position": "Администратор ИС",
-            "department": "Департамент информационных технологий",
-        },
-    ]
-
-    demo_hash = hash_password("Sirius2026!")
-    users_by_login: dict[str, User] = {}
-    for spec in users_spec:
-        u = User(password_hash=demo_hash, **spec)
-        db.add(u)
-        db.flush()
-        users_by_login[u.login] = u
-
-    # Профили экспертов КВЭК согласно Положению (Приложение № 2 к приказу)
-    expert_specs = [
-        ("chair@sirius.ru", "A,B", True, True, "available", None),
-        ("expert_vac@sirius.ru", "A,B", False, True, "vacation", "expert_karabelskiy@sirius.ru"),
-        ("expert_karabelskiy@sirius.ru", "A,B", False, False, "available", None),
-        ("expert_rob@sirius.ru", "A", False, True, "available", "expert_ryabikova@sirius.ru"),
-        ("expert_ryabikova@sirius.ru", "A", False, False, "available", None),
-        ("expert_koroleva@sirius.ru", "B", False, True, "available", "expert_sinyukhin@sirius.ru"),
-        ("expert_sinyukhin@sirius.ru", "B", False, False, "available", None),
-    ]
-    for login, routes, is_chair, is_primary, status, dep_login in expert_specs:
-        db.add(
-            ExpertProfile(
-                user_id=users_by_login[login].id,
-                routes=routes,
-                is_chair=is_chair,
-                is_primary=is_primary,
-                status=status,
-                deputy_user_id=users_by_login[dep_login].id if dep_login else None,
-            )
-        )
-
-    # Справочники
     directions = [
         ("DIR_ROB", "Математическая робототехника", {"route": "A"}),
         ("DIR_BIO", "Биотехнологии", {"route": "B"}),
@@ -240,6 +222,62 @@ def seed_database(db: Session) -> None:
             meta_json=json.dumps({"formats": ["pdf", "docx"], "retention_years": 3}, ensure_ascii=False),
         )
     )
+    db.flush()
+
+
+def seed_database(db: Session) -> None:
+    _seed_directories(db)
+
+    if db.scalar(select(User.id).limit(1)) is not None:
+        db.commit()
+        return
+
+    if not settings.DEMO_MODE:
+        boot_login = (os.getenv("BOOTSTRAP_ADMIN_LOGIN") or "").strip().lower()
+        boot_pass = os.getenv("BOOTSTRAP_ADMIN_PASSWORD") or ""
+        if boot_login and len(boot_pass) >= 12:
+            db.add(
+                User(
+                    login=boot_login,
+                    password_hash=hash_password(boot_pass),
+                    full_name="Администратор Системы",
+                    role="admin",
+                    position="Администратор ИС",
+                    department="Департамент информационных технологий",
+                )
+            )
+        db.commit()
+        return
+
+    demo_hash = hash_password("Sirius2026!")
+    users_by_login: dict[str, User] = {}
+    for spec in DEMO_USERS_SPEC:
+        u = User(password_hash=demo_hash, **spec)
+        db.add(u)
+        db.flush()
+        users_by_login[u.login] = u
+
+    # Профили экспертов КВЭК согласно Положению (Приложение № 2 к приказу)
+    expert_specs = [
+        ("chair@sirius.ru", "A,B", True, True, "available", None),
+        ("expert_vac@sirius.ru", "A,B", False, True, "vacation", "expert_karabelskiy@sirius.ru"),
+        ("expert_karabelskiy@sirius.ru", "A,B", False, False, "available", None),
+        ("expert_rob@sirius.ru", "A", False, True, "available", "expert_ryabikova@sirius.ru"),
+        ("expert_ryabikova@sirius.ru", "A", False, False, "available", None),
+        ("expert_koroleva@sirius.ru", "B", False, True, "available", "expert_sinyukhin@sirius.ru"),
+        ("expert_sinyukhin@sirius.ru", "B", False, False, "available", None),
+    ]
+    for login, routes, is_chair, is_primary, status, dep_login in expert_specs:
+        db.add(
+            ExpertProfile(
+                user_id=users_by_login[login].id,
+                routes=routes,
+                is_chair=is_chair,
+                is_primary=is_primary,
+                status=status,
+                deputy_user_id=users_by_login[dep_login].id if dep_login else None,
+            )
+        )
 
     db.flush()
 

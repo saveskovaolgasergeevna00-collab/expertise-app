@@ -87,6 +87,10 @@ export function ProfilePage({
       setPassErr('Новый пароль должен содержать не менее 8 символов.');
       return;
     }
+    if (newPassword === currentPassword) {
+      setPassErr('Новый пароль должен отличаться от текущего.');
+      return;
+    }
     if (newPassword !== confirmPassword) {
       setPassErr('Новые пароли не совпадают.');
       return;
@@ -189,7 +193,7 @@ export function ProfilePage({
                       value={expertStatus}
                       onChange={(e) => setExpertStatus(e.target.value)}
                     >
-                      {['available', 'vacation', 'business_trip'].map((st) => (
+                      {['available', 'vacation', 'business_trip', 'sick_leave'].map((st) => (
                         <option key={st} value={st}>
                           {EXPERT_STATUS_LABELS[st]}
                         </option>

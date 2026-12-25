@@ -1,10 +1,12 @@
 import hashlib
 import io
+import re
 import uuid
+import zipfile
 from pathlib import Path
 
 from docx import Document
-from fastapi import HTTPException, status
+from fastapi import HTTPException, UploadFile, status
 from pypdf import PdfReader
 
 from app.core.config import settings
@@ -16,6 +18,28 @@ MIME_BY_EXT = {
     ".doc": "application/msword",
     ".txt": "text/plain",
 }
+_CHUNK_SIZE = 65_536
+_MAX_PDF_PAGES_VALIDATE = 250
+_MAX_PDF_PAGES_EXTRACT = 100
+_MAX_EXTRACTED_CHARS = 300_000
+
+
+async def read_upload_limited(upload: UploadFile, max_bytes: int) -> bytes:
+    """Потоковое чтение файла с прерыванием при превышении лимита до загрузки целиком в память."""
+    chunks: list[bytes] = []
+    total = 0
+    while True:
+        chunk = await upload.read(_CHUNK_SIZE)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise HTTPException(
+                status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+                detail=f"Размер файла превышает допустимый предел {settings.MAX_UPLOAD_MB} МБ.",
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def validate_upload(filename: str, content: bytes) -> tuple[str, str]:
@@ -38,17 +62,55 @@ def validate_upload(filename: str, content: bytes) -> tuple[str, str]:
             detail=f"Размер файла превышает допустимый предел {settings.MAX_UPLOAD_MB} МБ.",
         )
 
-    # Проверка сигнатуры (magic bytes) для защиты от подмены расширения
-    if ext == ".pdf" and not content.startswith(b"%PDF-"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Содержимое файла не соответствует формату PDF.",
-        )
-    if ext == ".docx" and not content.startswith(b"PK\x03\x04"):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Содержимое файла не соответствует формату DOCX.",
-        )
+    # Проверка сигнатуры и внутренней структуры формата (защита от подмены и zip-бомб)
+    if ext == ".pdf":
+        if not content.startswith(b"%PDF-"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Содержимое файла не соответствует формату PDF.",
+            )
+        try:
+            reader = PdfReader(io.BytesIO(content))
+            if len(reader.pages) > _MAX_PDF_PAGES_VALIDATE:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail=f"PDF превышает допустимое число страниц ({_MAX_PDF_PAGES_VALIDATE}).",
+                )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Поврежденный или некорректный PDF-файл.",
+            ) from exc
+
+    if ext == ".docx":
+        if not content.startswith(b"PK\x03\x04"):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Содержимое файла не соответствует формату DOCX.",
+            )
+        try:
+            with zipfile.ZipFile(io.BytesIO(content)) as zf:
+                names = set(zf.namelist())
+                if "word/document.xml" not in names:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Архив не является корректным документом DOCX.",
+                    )
+                uncompressed = sum(info.file_size for info in zf.infolist())
+                if uncompressed > settings.MAX_UPLOAD_BYTES * 5:
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail="Распакованный размер DOCX превышает безопасный предел.",
+                    )
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Поврежденный или некорректный DOCX-файл.",
+            ) from exc
 
     return ext, MIME_BY_EXT[ext]
 
@@ -64,13 +126,16 @@ def extract_text_from_bytes(filename: str, content: bytes) -> str:
                     cells = [c.text.strip() for c in row.cells if c.text.strip()]
                     if cells:
                         parts.append(" | ".join(cells))
-            return "\n".join(parts)
+            return "\n".join(parts)[:_MAX_EXTRACTED_CHARS]
         if ext == ".pdf":
             reader = PdfReader(io.BytesIO(content))
-            pages = [page.extract_text() or "" for page in reader.pages]
-            return "\n".join(p.strip() for p in pages if p.strip())
+            pages = [
+                page.extract_text() or ""
+                for page in reader.pages[:_MAX_PDF_PAGES_EXTRACT]
+            ]
+            return "\n".join(p.strip() for p in pages if p.strip())[:_MAX_EXTRACTED_CHARS]
         if ext == ".txt":
-            return content.decode("utf-8", errors="replace")
+            return content.decode("utf-8", errors="replace")[:_MAX_EXTRACTED_CHARS]
     except Exception:
         return ""
     return ""
@@ -84,6 +149,41 @@ def save_file_bytes(filename: str, content: bytes) -> tuple[str, str, int]:
     target_path.write_bytes(content)
     digest = hashlib.sha256(content).hexdigest()
     return stored_name, digest, len(content)
+
+
+def build_meaningful_filename(
+    original_filename: str,
+    file_kind: str,
+    app_label: str,
+    author_full_name: str,
+    version: int = 1,
+) -> str:
+    """Формирует осмысленное имя файла: ЭК-2026-0001_Материал_Соколов_v1.docx"""
+    ext = Path(original_filename).suffix.lower() or ".docx"
+    kind_map = {
+        "material": "Материал",
+        "abstract_ru": "Реферат_RU",
+        "author_ref_signed": "Авторская_справка_скан",
+        "author_ref_pdf": "Авторская_справка",
+        "author_ref_docx": "Авторская_справка",
+        "conclusion_pdf": "Заключение",
+        "conclusion_docx": "Заключение",
+    }
+    kind_label = kind_map.get(file_kind, "Документ")
+    surname = (author_full_name.strip().split() or ["Автор"])[0]
+    safe_label = re.sub(r"[^0-9A-Za-zА-Яа-яЁё_-]+", "_", app_label).strip("_")
+    safe_surname = re.sub(r"[^0-9A-Za-zА-Яа-яЁё-]+", "_", surname).strip("_") or "Автор"
+    return f"{safe_label}_{kind_label}_{safe_surname}_v{version}{ext}"
+
+
+def sanitize_display_filename(display_name: str, original_filename: str) -> str:
+    ext = Path(original_filename).suffix.lower()
+    raw = Path(display_name.strip()).name
+    stem = Path(raw).stem if raw.lower().endswith(ext) and ext else raw
+    clean_stem = re.sub(r'[\\/:*?"<>|\x00-\x1f]+', "_", stem).strip(" ._")
+    if not clean_stem:
+        return Path(original_filename).name
+    return f"{clean_stem}{ext}"
 
 
 def read_stored_file(stored_filename: str) -> bytes:

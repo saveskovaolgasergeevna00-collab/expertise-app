@@ -14,27 +14,30 @@ from app.core.security import (
     hash_password,
     log_audit,
     require_roles,
+    sanitize_audit_details,
     verify_audit_chain,
     verify_csrf,
 )
 from app.models.models import (
     Application,
+    ApplicationFile,
     AuditLog,
     CommissionAssignment,
     DirectoryItem,
     ExpertProfile,
+    ExpertReview,
     User,
 )
 
 router = APIRouter(tags=["admin"])
 
 VALID_ROLES = {"author", "secretary", "expert", "chair", "admin"}
-VALID_EXPERT_STATUSES = {"available", "vacation", "business_trip", "inactive"}
+VALID_EXPERT_STATUSES = {"available", "vacation", "business_trip", "sick_leave", "inactive"}
 
 
 class UserCreateRequest(BaseModel):
     login: str
-    password: str = "Sirius2026!"
+    password: str
     full_name: str
     role: str
     position: str = ""
@@ -107,10 +110,16 @@ def list_directories(
 @router.get("/admin/users")
 def list_users(
     search: str | None = None,
+    role: str | None = None,
     admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    users = db.scalars(select(User).order_by(User.id.asc())).all()
+    stmt = select(User).order_by(User.id.asc())
+    if role:
+        if role not in VALID_ROLES:
+            raise HTTPException(status_code=400, detail="Недопустимая роль для фильтра.")
+        stmt = stmt.where(User.role == role)
+    users = db.scalars(stmt).all()
     if search:
         q = search.strip().lower()
         users = [u for u in users if q in u.full_name.lower() or q in u.login.lower()]
@@ -173,9 +182,22 @@ def create_user(
         )
 
     ip = request.client.host if request.client else ""
-    log_audit(db, admin_user, "ADMIN_CREATE_USER", "user", user.id, {"login": clean_login, "role": payload.role}, ip)
+    log_audit(
+        db,
+        admin_user,
+        "ADMIN_CREATE_USER",
+        "user",
+        user.id,
+        {"user_id": user.id, "role": payload.role},
+        ip,
+    )
     db.commit()
-    return {"id": user.id, "login": user.login, "full_name": user.full_name, "role": user.role}
+    return {
+        "id": user.id,
+        "login": user.login,
+        "full_name": user.full_name,
+        "role": user.role,
+    }
 
 
 @router.patch("/admin/users/{user_id}", dependencies=[Depends(verify_csrf)])
@@ -195,14 +217,20 @@ def update_user(
                 status_code=400,
                 detail="Нельзя заблокировать или лишить прав собственную учетную запись администратора.",
             )
+
+    revoke_session = False
     if payload.role is not None:
         if payload.role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Недопустимая роль.")
+        if user.role != payload.role:
+            revoke_session = True
         user.role = payload.role
         if payload.role in ("expert", "chair"):
             prof = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
             if not prof:
                 db.add(ExpertProfile(user_id=user.id, routes="A,B", is_chair=(payload.role == "chair")))
+            elif payload.role == "chair":
+                prof.is_chair = True
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
     if payload.position is not None:
@@ -210,6 +238,8 @@ def update_user(
     if payload.department is not None:
         user.department = payload.department.strip()
     if payload.is_active is not None:
+        if payload.is_active is False and user.is_active:
+            revoke_session = True
         user.is_active = payload.is_active
     if payload.is_student is not None:
         user.is_student = payload.is_student
@@ -219,6 +249,10 @@ def update_user(
         if len(payload.new_password) < 8:
             raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
         user.password_hash = hash_password(payload.new_password)
+        revoke_session = True
+
+    if revoke_session:
+        user.token_version += 1
 
     ip = request.client.host if request.client else ""
     log_audit(
@@ -227,11 +261,73 @@ def update_user(
         "ADMIN_UPDATE_USER",
         "user",
         user.id,
-        {"role": user.role, "is_active": user.is_active},
+        {"user_id": user.id, "role": user.role, "is_active": user.is_active},
         ip,
     )
     db.commit()
-    return {"id": user.id, "role": user.role, "is_active": user.is_active}
+    return {
+        "id": user.id,
+        "role": user.role,
+        "is_active": user.is_active,
+    }
+
+
+@router.delete("/admin/users/{user_id}", dependencies=[Depends(verify_csrf)])
+def delete_user(
+    user_id: int,
+    request: Request,
+    admin_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+):
+    user = db.get(User, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="Пользователь не найден.")
+    if user.id == admin_user.id:
+        raise HTTPException(
+            status_code=400,
+            detail="Нельзя удалить собственную учетную запись администратора.",
+        )
+    if user.role == "admin":
+        active_admins = db.scalar(
+            select(func.count(User.id)).where(User.role == "admin", User.is_active.is_(True))
+        ) or 0
+        if active_admins <= 1:
+            raise HTTPException(
+                status_code=400,
+                detail="Нельзя удалить последнего активного администратора системы.",
+            )
+
+    has_apps = db.scalar(select(Application.id).where(Application.author_id == user_id).limit(1))
+    has_files = db.scalar(select(ApplicationFile.id).where(ApplicationFile.uploaded_by == user_id).limit(1))
+    has_reviews = db.scalar(select(ExpertReview.id).where(ExpertReview.expert_id == user_id).limit(1))
+    if has_apps or has_files or has_reviews:
+        raise HTTPException(
+            status_code=400,
+            detail="Нельзя удалить учетную запись, связанную с заявками, файлами или экспертными заключениями. Используйте блокировку.",
+        )
+
+    db.query(ExpertProfile).filter(ExpertProfile.deputy_user_id == user_id).update({"deputy_user_id": None})
+    db.query(CommissionAssignment).filter(CommissionAssignment.replaced_expert_id == user_id).update(
+        {"replaced_expert_id": None}
+    )
+    db.query(CommissionAssignment).filter(CommissionAssignment.expert_id == user_id).delete()
+    db.query(ExpertProfile).filter(ExpertProfile.user_id == user_id).delete()
+
+    deleted_role = user.role
+    db.delete(user)
+
+    ip = request.client.host if request.client else ""
+    log_audit(
+        db,
+        admin_user,
+        "ADMIN_DELETE_USER",
+        "user",
+        user_id,
+        {"user_id": user_id, "role": deleted_role},
+        ip,
+    )
+    db.commit()
+    return {"status": "deleted", "id": user_id}
 
 
 @router.get("/admin/experts")
@@ -305,7 +401,7 @@ def update_expert_profile(
         "ADMIN_UPDATE_EXPERT",
         "expert_profile",
         user_id,
-        {"status": profile.status, "routes": profile.routes},
+        {"status": profile.status, "route": profile.routes},
         ip,
     )
     db.commit()
@@ -328,7 +424,15 @@ def create_directory_item(
     db.add(item)
     db.flush()
     ip = request.client.host if request.client else ""
-    log_audit(db, admin_user, "ADMIN_CREATE_DIRECTORY", "directory", item.id, {"name": item.name}, ip)
+    log_audit(
+        db,
+        admin_user,
+        "ADMIN_CREATE_DIRECTORY",
+        "directory",
+        item.id,
+        {"category": item.category, "code": item.code},
+        ip,
+    )
     db.commit()
     return {"id": item.id, "category": item.category, "code": item.code, "name": item.name}
 
@@ -352,7 +456,15 @@ def update_directory_item(
         item.is_active = payload.is_active
 
     ip = request.client.host if request.client else ""
-    log_audit(db, admin_user, "ADMIN_UPDATE_DIRECTORY", "directory", item.id, {"is_active": item.is_active}, ip)
+    log_audit(
+        db,
+        admin_user,
+        "ADMIN_UPDATE_DIRECTORY",
+        "directory",
+        item.id,
+        {"code": item.code, "is_active": item.is_active},
+        ip,
+    )
     db.commit()
     return {"id": item.id, "is_active": item.is_active}
 
@@ -367,11 +479,20 @@ def delete_directory_item(
     item = db.get(DirectoryItem, item_id)
     if not item:
         raise HTTPException(status_code=404, detail="Запись справочника не найдена.")
+    code = item.code
     db.delete(item)
     ip = request.client.host if request.client else ""
-    log_audit(db, admin_user, "ADMIN_DELETE_DIRECTORY", "directory", item_id, {"code": item.code}, ip)
+    log_audit(db, admin_user, "ADMIN_DELETE_DIRECTORY", "directory", item_id, {"code": code}, ip)
     db.commit()
     return {"status": "deleted"}
+
+
+def _safe_audit_details_dict(raw_json: str) -> dict:
+    try:
+        parsed = json.loads(raw_json or "{}")
+    except json.JSONDecodeError:
+        return {}
+    return sanitize_audit_details(parsed)
 
 
 @router.get("/admin/audit")
@@ -405,7 +526,7 @@ def get_audit_logs(
                 "action": e.action,
                 "entity_type": e.entity_type,
                 "entity_id": e.entity_id,
-                "details": json.loads(e.details_json or "{}"),
+                "details": _safe_audit_details_dict(e.details_json),
                 "ip_address": e.ip_address,
                 "entry_hash": e.entry_hash[:16] + "...",
             }
@@ -424,6 +545,7 @@ def export_audit_csv(
     writer = csv.writer(buf, delimiter=";")
     writer.writerow(["ID", "Время (UTC)", "Пользователь", "Роль", "Действие", "Сущность", "ID сущности", "Детали", "Хеш"])
     for e in entries:
+        safe_details = json.dumps(_safe_audit_details_dict(e.details_json), ensure_ascii=False, sort_keys=True)
         writer.writerow([
             e.id,
             e.timestamp.isoformat(),
@@ -432,12 +554,17 @@ def export_audit_csv(
             _csv_safe(e.action),
             _csv_safe(e.entity_type),
             _csv_safe(e.entity_id or ""),
-            _csv_safe(e.details_json),
+            _csv_safe(safe_details),
             e.entry_hash,
         ])
     data = ("\ufeff" + buf.getvalue()).encode("utf-8")
     return Response(
         content=data,
         media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": 'attachment; filename="audit_log.csv"'},
+        headers={
+            "Content-Disposition": 'attachment; filename="audit_log.csv"',
+            "Cache-Control": "no-store, no-cache, must-revalidate",
+            "Pragma": "no-cache",
+            "X-Content-Type-Options": "nosniff",
+        },
     )

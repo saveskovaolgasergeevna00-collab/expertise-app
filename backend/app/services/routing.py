@@ -128,6 +128,7 @@ def has_conflict_of_interest(
 STATUS_LABELS_RU = {
     "vacation": "в отпуске",
     "business_trip": "в командировке",
+    "sick_leave": "на больничном",
     "inactive": "неактивен",
 }
 

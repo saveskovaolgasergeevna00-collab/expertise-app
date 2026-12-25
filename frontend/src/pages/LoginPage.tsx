@@ -4,9 +4,8 @@ import {
   loginWithPassword,
   registerAuthor,
 } from '../api/applications';
+import { SiriusLogo } from '../components/SiriusLogo';
 import { DemoAccount, ROLE_LABELS, UserInfo } from '../types/domain';
-
-const siriusLogo = new URL('../assets/sirius-logo.svg', import.meta.url).href;
 
 export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void }) {
   const [mode, setMode] = useState<'login' | 'register'>('login');
@@ -60,8 +59,10 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
   const handleRegisterSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
-    if (regName.trim().length < 3) {
-      setError('Укажите полное ФИО (не менее 3 символов).');
+    const nameParts = regName.trim().split(/\s+/).filter(Boolean);
+    const wordRe = /^[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*$/;
+    if (nameParts.length < 3 || nameParts.some((p) => p.length < 2 || !wordRe.test(p))) {
+      setError('Укажите полные Фамилию, Имя и Отчество (три слова полностью, без инициалов).');
       return;
     }
     if (!regEmail.includes('@')) {
@@ -100,7 +101,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
     <div className="login-page">
       <div className="login-card">
         <div className="login-card__brand">
-          <img src={siriusLogo} alt="Университет «Сириус»" className="login-card__logo" />
+          <SiriusLogo className="login-card__logo" />
           <div>
             <h1 className="login-card__title">Экспертиза-Сириус</h1>
             <p className="login-card__subtitle">
@@ -176,7 +177,7 @@ export function LoginPage({ onLoggedIn }: { onLoggedIn: (user: UserInfo) => void
             <div className="form-grid">
               <div className="field field--full">
                 <label className="field-label" htmlFor="reg-name">
-                  ФИО *
+                  Полное ФИО (Фамилия Имя Отчество) *
                 </label>
                 <input
                   id="reg-name"

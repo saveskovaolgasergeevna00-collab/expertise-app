@@ -1,3 +1,4 @@
+import re
 import secrets
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
@@ -17,12 +18,23 @@ from app.core.security import (
     verify_csrf,
     verify_password,
 )
+from app.core.seed import DEMO_ACCOUNTS_CATALOG
 from app.models.models import ExpertProfile, User
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
-DEMO_PASSWORD = "Sirius2026!"
-VALID_EXPERT_SELF_STATUSES = {"available", "vacation", "business_trip"}
+VALID_EXPERT_SELF_STATUSES = {"available", "vacation", "business_trip", "sick_leave"}
+_NAME_PART_RE = re.compile(r"^[A-Za-zА-Яа-яЁё]+(?:-[A-Za-zА-Яа-яЁё]+)*$")
+
+
+def _validate_full_name(value: str) -> str:
+    parts = [p for p in value.strip().split() if p]
+    if len(parts) < 3 or any(len(p) < 2 or not _NAME_PART_RE.fullmatch(p) for p in parts):
+        raise HTTPException(
+            status_code=400,
+            detail="Укажите полные Фамилию, Имя и Отчество (три слова полностью, без инициалов).",
+        )
+    return " ".join(parts)
 
 
 class LoginRequest(BaseModel):
@@ -118,25 +130,17 @@ def _issue_session(
     return {
         "user": _serialize_user(user, profile, db),
         "csrf_token": csrf_token,
-        "access_token": token,
     }
 
 
 @router.get("/demo-accounts")
-def list_demo_accounts(db: Session = Depends(get_db)):
-    users = db.scalars(
-        select(User).where(User.is_active.is_(True)).order_by(User.id.asc())
-    ).all()
-    return [
-        {
-            "login": u.login,
-            "full_name": u.full_name,
-            "role": u.role,
-            "position": u.position,
-            "department": u.department,
-        }
-        for u in users
-    ]
+def list_demo_accounts():
+    if not settings.DEMO_MODE:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Демо-режим отключен.",
+        )
+    return DEMO_ACCOUNTS_CATALOG
 
 
 @router.post("/login")
@@ -174,10 +178,8 @@ def register(
     db: Session = Depends(get_db),
 ):
     clean_login = payload.login.strip().lower()
-    clean_name = payload.full_name.strip()
+    clean_name = _validate_full_name(payload.full_name)
 
-    if len(clean_name) < 3:
-        raise HTTPException(status_code=400, detail="Укажите полное ФИО (не менее 3 символов).")
     if "@" not in clean_login or "." not in clean_login.split("@")[-1]:
         raise HTTPException(status_code=400, detail="Укажите корректный корпоративный email.")
     if len(payload.password) < 8:
@@ -275,6 +277,7 @@ def update_profile(
 def change_password(
     payload: ChangePasswordRequest,
     request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
@@ -282,11 +285,17 @@ def change_password(
         raise HTTPException(status_code=400, detail="Текущий пароль указан неверно.")
     if len(payload.new_password) < 8:
         raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
+    if payload.new_password == payload.current_password or verify_password(
+        payload.new_password, current_user.password_hash
+    ):
+        raise HTTPException(status_code=400, detail="Новый пароль должен отличаться от текущего.")
 
     current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version += 1
     ip = request.client.host if request.client else ""
     log_audit(db, current_user, "CHANGE_PASSWORD", "user", current_user.id, {}, ip)
     db.commit()
+    _issue_session(response, current_user, db)
     return {"status": "ok"}
 
 
@@ -302,8 +311,9 @@ def logout(
         user = None
 
     if user:
+        user.token_version += 1
         ip = request.client.host if request.client else ""
-        log_audit(db, user, "LOGOUT", "user", user.id, {"login": user.login}, ip)
+        log_audit(db, user, "LOGOUT", "user", user.id, {"user_id": user.id}, ip)
         db.commit()
 
     response.delete_cookie(SESSION_COOKIE_NAME, path="/")

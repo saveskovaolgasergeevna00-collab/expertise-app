@@ -17,10 +17,32 @@ engine = create_engine(
     pool_pre_ping=True,
 )
 
+migration_url = settings.DATABASE_MIGRATION_URL or settings.DATABASE_URL
+migration_connect_args = (
+    {"check_same_thread": False}
+    if migration_url.startswith("sqlite")
+    else {}
+)
+migration_engine = (
+    engine
+    if migration_url == settings.DATABASE_URL
+    else create_engine(
+        migration_url,
+        connect_args=migration_connect_args,
+        pool_pre_ping=True,
+    )
+)
+
 SessionLocal = sessionmaker(
     autocommit=False,
     autoflush=False,
     bind=engine,
+)
+
+MigrationSessionLocal = sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=migration_engine,
 )
 
 

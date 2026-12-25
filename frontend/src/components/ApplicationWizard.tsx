@@ -6,6 +6,7 @@ import {
   uploadApplicationFile,
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
+import { ConfirmDialog } from './ConfirmDialog';
 
 const RU_HOLIDAYS = new Set([
   '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05',
@@ -72,9 +73,27 @@ export function ApplicationWizard({
   const [materialFile, setMaterialFile] = useState<File | null>(null);
   const [abstractFile, setAbstractFile] = useState<File | null>(null);
   const [signedRefFile, setSignedRefFile] = useState<File | null>(null);
+  const [useMeaningfulNames, setUseMeaningfulNames] = useState(true);
+  const [materialDisplayName, setMaterialDisplayName] = useState('');
+  const [abstractDisplayName, setAbstractDisplayName] = useState('');
+
+  const buildSuggestedName = (file: File, kindLabel: string): string => {
+    const dotIdx = file.name.lastIndexOf('.');
+    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '.docx';
+    const surname = (user.full_name.trim().split(/\s+/)[0] || 'Автор').replace(/[^0-9A-Za-zА-Яа-яЁё-]+/g, '_');
+    const shortTitle = title
+      .trim()
+      .split(/\s+/)
+      .slice(0, 3)
+      .join('_')
+      .replace(/[^0-9A-Za-zА-Яа-яЁё_-]+/g, '_')
+      .slice(0, 36);
+    return [kindLabel, surname, shortTitle || null].filter(Boolean).join('_') + `_v1${ext}`;
+  };
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const workingDays = useMemo(
     () => countWorkingDays(publicationDate),
@@ -158,13 +177,21 @@ export function ApplicationWizard({
       });
 
       if (materialFile) {
-        await uploadApplicationFile(app.id, 'material', materialFile);
+        await uploadApplicationFile(app.id, 'material', materialFile, {
+          displayName: useMeaningfulNames ? materialDisplayName : undefined,
+          autoRename: useMeaningfulNames && !materialDisplayName.trim(),
+        });
       }
       if (abstractFile) {
-        await uploadApplicationFile(app.id, 'abstract_ru', abstractFile);
+        await uploadApplicationFile(app.id, 'abstract_ru', abstractFile, {
+          displayName: useMeaningfulNames ? abstractDisplayName : undefined,
+          autoRename: useMeaningfulNames && !abstractDisplayName.trim(),
+        });
       }
       if (signedRefFile) {
-        await uploadApplicationFile(app.id, 'author_ref_signed', signedRefFile);
+        await uploadApplicationFile(app.id, 'author_ref_signed', signedRefFile, {
+          autoRename: useMeaningfulNames,
+        });
       }
       if (signAuthorRef) {
         app = await generateAuthorRef(app.id);
@@ -186,7 +213,7 @@ export function ApplicationWizard({
     if (step < 3) {
       goNext();
     } else {
-      void handleSave(true);
+      setConfirmOpen(true);
     }
   };
 
@@ -420,6 +447,17 @@ export function ApplicationWizard({
 
       {step === 2 && (
         <div className="form-grid">
+          <div className="field field--full checkbox-row">
+            <label className="checkbox-label">
+              <input
+                type="checkbox"
+                checked={useMeaningfulNames}
+                onChange={(e) => setUseMeaningfulNames(e.target.checked)}
+              />
+              Автоматически присваивать осмысленные имена файлам (по типу, фамилии автора и названию)
+            </label>
+          </div>
+
           <div className="field field--full">
             <label className="field-label" htmlFor="w-file-mat">
               Файл материала к открытому опубликованию (DOCX, PDF, TXT) *
@@ -429,9 +467,24 @@ export function ApplicationWizard({
               type="file"
               className="input"
               accept=".docx,.pdf,.doc,.txt"
-              onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
+              onChange={(e) => {
+                const f = e.target.files?.[0] || null;
+                setMaterialFile(f);
+                setMaterialDisplayName(f ? buildSuggestedName(f, 'Материал') : '');
+              }}
             />
-            {materialFile && <span className="muted-sm">Выбран файл: {materialFile.name}</span>}
+            {materialFile && useMeaningfulNames && (
+              <input
+                className="input"
+                aria-label="Итоговое имя файла материала"
+                value={materialDisplayName}
+                onChange={(e) => setMaterialDisplayName(e.target.value)}
+                placeholder="Осмысленное имя файла"
+              />
+            )}
+            {materialFile && !useMeaningfulNames && (
+              <span className="muted-sm">Будет сохранено исходное имя: {materialFile.name}</span>
+            )}
           </div>
 
           {language !== 'ru' && (
@@ -444,9 +497,24 @@ export function ApplicationWizard({
                 type="file"
                 className="input"
                 accept=".docx,.pdf,.doc,.txt"
-                onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
+                onChange={(e) => {
+                  const f = e.target.files?.[0] || null;
+                  setAbstractFile(f);
+                  setAbstractDisplayName(f ? buildSuggestedName(f, 'Реферат_RU') : '');
+                }}
               />
-              {abstractFile && <span className="muted-sm">Выбран файл: {abstractFile.name}</span>}
+              {abstractFile && useMeaningfulNames && (
+                <input
+                  className="input"
+                  aria-label="Итоговое имя файла реферата"
+                  value={abstractDisplayName}
+                  onChange={(e) => setAbstractDisplayName(e.target.value)}
+                  placeholder="Осмысленное имя файла реферата"
+                />
+              )}
+              {abstractFile && !useMeaningfulNames && (
+                <span className="muted-sm">Будет сохранено исходное имя: {abstractFile.name}</span>
+              )}
             </div>
           )}
 
@@ -538,6 +606,21 @@ export function ApplicationWizard({
           </button>
         )}
       </div>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        title="Отправить заявку на проверку?"
+        message="Материалы и подписанная авторская справка будут направлены секретарю КВЭК."
+        confirmLabel="Подписать и отправить"
+        busy={busy}
+        onCancel={() => {
+          if (!busy) setConfirmOpen(false);
+        }}
+        onConfirm={() => {
+          setConfirmOpen(false);
+          void handleSave(true);
+        }}
+      />
     </form>
   );
 }

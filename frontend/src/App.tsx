@@ -7,10 +7,9 @@ import { LoginPage } from './pages/LoginPage';
 import { ProfilePage } from './pages/ProfilePage';
 import { ProtectedPreviewPage } from './pages/ProtectedPreviewPage';
 import { SecretaryDashboard } from './pages/SecretaryDashboard';
+import { SiriusLogo } from './components/SiriusLogo';
 import { ROLE_LABELS, UserInfo } from './types/domain';
 import './App.css';
-
-const siriusLogo = new URL('./assets/sirius-logo.svg', import.meta.url).href;
 
 function getPreviewParams(): { appId: number; fileId: number } | null {
   const params = new URLSearchParams(window.location.search);
@@ -26,7 +25,7 @@ function getPreviewParams(): { appId: number; fileId: number } | null {
 export function App() {
   const [user, setUser] = useState<UserInfo | null>(null);
   const [checkingAuth, setCheckingAuth] = useState(true);
-  const [section, setSection] = useState<'workspace' | 'profile'>('workspace');
+  const [section, setSection] = useState<'workspace' | 'my_apps' | 'profile'>('workspace');
   const previewParams = getPreviewParams();
 
   useEffect(() => {
@@ -65,6 +64,8 @@ export function App() {
     );
   }
 
+  const canAuthor = user.role !== 'admin';
+
   const workspaceLabel =
     user.role === 'author'
       ? 'МОИ ЗАЯВКИ'
@@ -79,7 +80,7 @@ export function App() {
       <header className="app-topbar">
         <div className="app-topbar__inner">
           <div className="app-topbar__left">
-            <img src={siriusLogo} alt="Университет «Сириус»" className="app-topbar__logo" />
+            <SiriusLogo className="app-topbar__logo" />
             <nav className="app-topbar__nav" aria-label="Разделы системы">
               <button
                 type="button"
@@ -88,6 +89,15 @@ export function App() {
               >
                 {workspaceLabel}
               </button>
+              {canAuthor && user.role !== 'author' && (
+                <button
+                  type="button"
+                  className={`app-topbar__nav-btn${section === 'my_apps' ? ' app-topbar__nav-btn--active' : ''}`}
+                  onClick={() => setSection('my_apps')}
+                >
+                  МОИ СТАТЬИ
+                </button>
+              )}
               <button
                 type="button"
                 className={`app-topbar__nav-btn${section === 'profile' ? ' app-topbar__nav-btn--active' : ''}`}
@@ -120,6 +130,8 @@ export function App() {
             onUserUpdated={setUser}
             onOpenApplications={() => setSection('workspace')}
           />
+        ) : section === 'my_apps' ? (
+          <AuthorDashboard user={user} />
         ) : (
           <>
             {user.role === 'author' && <AuthorDashboard user={user} />}
