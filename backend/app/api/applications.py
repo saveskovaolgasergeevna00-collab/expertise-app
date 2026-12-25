@@ -1476,6 +1476,7 @@ def approve_conclusion(
         app.status = "extra_review"
     elif app.conclusion_decision == "returned":
         app.status = "returned"
+        app.return_reason = app.return_reason or "Возврат автору по итогам экспертизы КВЭК (пункт Ж)"
     else:
         app.status = "approved"
     comm_users = [a.expert for a in assignments]
@@ -1519,6 +1520,10 @@ def approve_conclusion(
             extracted_text=extract_text_from_bytes("conclusion_signed.docx", docx_bytes),
         )
     )
+
+    if app.status == "returned":
+        db.query(CommissionAssignment).filter(CommissionAssignment.application_id == app.id).delete()
+        db.query(ExpertReview).filter(ExpertReview.application_id == app.id).delete()
 
     ip = resolve_client_ip(request)
     log_audit(
