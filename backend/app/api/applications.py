@@ -1351,6 +1351,17 @@ def submit_expert_review(
     return _serialize_application_detail(db, app)
 
 
+def _next_conclusion_number(db: Session, year: int) -> str:
+    prefix = f"ЗК-{year}-"
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(1557, year)))
+    numbers = db.scalars(
+        select(Application.conclusion_reg_number).where(Application.conclusion_reg_number.startswith(prefix))
+    )
+    last_number = max((int(n[len(prefix):]) for n in numbers if n[len(prefix):].isdecimal()), default=0)
+    return f"{prefix}{last_number + 1:04d}"
+
+
 @router.post("/{app_id}/conclusion", dependencies=[Depends(verify_csrf)])
 def generate_conclusion(
     app_id: int,
@@ -1390,12 +1401,15 @@ def generate_conclusion(
         )
 
     decision, text = assemble_conclusion_text(app, reviews)
-    if not app.conclusion_reg_number:
-        app.conclusion_reg_number = f"ЗК-{date.today().year}-{app.id:04d}"
+    app.status = "on_signing"
     app.conclusion_reg_date = date.today()
+    if not app.conclusion_reg_number:
+        db.flush()
+        app.conclusion_reg_number = _next_conclusion_number(db, app.conclusion_reg_date.year)
+    app.chair_signed_at = None
+    app.chair_signed_by = None
     app.conclusion_decision = decision
     app.conclusion_text = text
-    app.status = "on_signing"
 
     author_user = db.get(User, app.author_id)
     comm_users = [a.expert for a in assignments]
@@ -1457,7 +1471,7 @@ def approve_conclusion(
     current_user: User = Depends(require_roles("chair")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
@@ -1518,7 +1532,7 @@ def approve_conclusion(
         ApplicationFile(
             application_id=app.id,
             file_kind="conclusion_pdf",
-            original_filename=f"Заключение_{app.conclusion_reg_number}_утв.pdf",
+            original_filename=f"Заключение_{app.conclusion_reg_number}_v{pdf_ver}_утв.pdf",
             stored_filename=pdf_stored,
             mime_type="application/pdf",
             size_bytes=pdf_len,
@@ -1538,7 +1552,7 @@ def approve_conclusion(
         ApplicationFile(
             application_id=app.id,
             file_kind="conclusion_docx",
-            original_filename=f"Заключение_{app.conclusion_reg_number}_утв.docx",
+            original_filename=f"Заключение_{app.conclusion_reg_number}_v{docx_ver}_утв.docx",
             stored_filename=docx_stored,
             mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             size_bytes=docx_len,
@@ -1576,7 +1590,7 @@ def archive_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("approved", "rejected"):
