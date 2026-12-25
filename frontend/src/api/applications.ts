@@ -81,6 +81,7 @@ export async function fetchApplications(params?: {
   search?: string;
   critical_only?: boolean;
   archived_only?: boolean;
+  my_own?: boolean;
 }): Promise<ApplicationSummary[]> {
   const sp = new URLSearchParams();
   if (params?.status) sp.set('status', params.status);
