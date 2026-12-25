@@ -487,6 +487,26 @@ export function ApplicationWizard({
         </div>
       )}
 
+
+          <div className="field field--full" style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 10, padding: 12, fontSize: 12.5 }}>
+            <strong>Памятка по Инструкции КВЭК (сноска *):</strong>
+            <ul style={{ margin: '6px 0 8px 18px', padding: 0, lineHeight: 1.45 }}>
+              <li>Контактный адрес электронной почты работника Университета указывается в домене <b>@sirius.ru</b>.</li>
+              <li>В реферате указывается перевод наименования и ФИО с инициалами всех авторов.</li>
+              <li>Обязательная строка аффилиации в материалах:</li>
+            </ul>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button type="button" className="btn btn--secondary btn--sm" style={{ textAlign: 'left', whiteSpace: 'normal' }}
+                onClick={() => { void navigator.clipboard?.writeText('Автономная некоммерческая образовательная организация высшего образования «Научно-технологический университет «Сириус» (АНОО ВО «Университет «Сириус»»), Российская Федерация, Краснодарский край, федеральная территория «Сириус»'); alert('Русская строка аффилиации скопирована!'); }}>
+                📋 Скопировать (RU): АНОО ВО «Университет «Сириус»», Российская Федерация, Краснодарский край, федеральная территория «Сириус»
+              </button>
+              <button type="button" className="btn btn--secondary btn--sm" style={{ textAlign: 'left', whiteSpace: 'normal' }}
+                onClick={() => { void navigator.clipboard?.writeText('Sirius University of Science and Technology, Sirius Federal Territory, Russia'); alert('Английская строка аффилиации скопирована!'); }}>
+                📋 Скопировать (EN): Sirius University of Science and Technology, Sirius Federal Territory, Russia
+              </button>
+            </div>
+          </div>
+
       {step === 3 && (
         <div className="wizard-summary">
           <div className="detail-meta">

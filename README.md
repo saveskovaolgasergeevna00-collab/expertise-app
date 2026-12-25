@@ -61,7 +61,8 @@ winget install --id Git.Git -e --source winget; winget install --id OpenJS.NodeJ
 
 **Шаг 2. Скачивание, сборка и запуск** (в обычном **PowerShell**):
 ```powershell
-git clone -b dev --single-branch https://github.com
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+
 cd expertise-app
 Copy-Item .env.example .env
 cd frontend; npm install --no-audit --no-fund; npm run build; cd ..
@@ -81,7 +82,8 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone -b dev --single-branch https://github.com
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -101,7 +103,8 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone -b dev --single-branch https://github.com
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -121,7 +124,8 @@ sudo systemctl enable --now docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone -b dev --single-branch https://github.com
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -141,7 +145,8 @@ brew install git node && brew install --cask docker
 
 **Шаг 2. Скачивание, сборка и запуск:**
 ```bash
-git clone -b dev --single-branch https://github.com
+git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+
 cd expertise-app
 cp .env.example .env
 (cd frontend && npm install --no-audit --no-fund && npm run build)
@@ -161,6 +166,7 @@ open "http://localhost:3000"
 
 ```bash
 git clone -b dev --single-branch https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
+/saveskovaolgasergeevna00-collab/expertise-app.git
 cd expertise-app
 ```
 
@@ -279,13 +285,13 @@ npm start
 | Автор (обучающийся) | `author1@sirius.ru` | Соколов Иван Петрович | Маршрут А / Б, науч. рук. Петров П.П. |
 | Автор | `author2@sirius.ru` | Морозова Анна Сергеевна | Проверка изоляции заявок |
 | Секретарь КВЭК | `secretary@sirius.ru` | Евсеева Елена Викторовна | Прием, направление, маршрутизация, заключения, архив |
-| Председатель КВЭК | `chair@sirius.ru` | Денисенко Н.Д. | Утверждение итогового заключения |
-| Эксперт (Маршрут А) | `expert_rob@sirius.ru` | Ненашев А.С. | Конфликт интересов в заявке М20 |
-| Эксперт (Замещающий А) | `expert_ryabikova@sirius.ru` | Рябикова Т.В. | Замещает Ненашева А.С. |
-| Эксперт (В отпуске) | `expert_vac@sirius.ru` | Сазонов А.Э. | Статус `vacation` |
-| Эксперт (Замещающий А, Б) | `expert_karabelskiy@sirius.ru` | Карабельский А.В. | Замещает Сазонова А.Э. |
-| Эксперт (Маршрут Б) | `expert_koroleva@sirius.ru` | Королева А.П. | Основной состав Б |
-| Эксперт (Замещающий Б) | `expert_sinyukhin@sirius.ru` | Синюхин А.Б. | Замещает Королеву А.П. |
+| Председатель КВЭК | `chair@sirius.ru` | Денисенко Наталья Дмитриевна | Утверждение итогового заключения |
+| Эксперт (Маршрут А) | `expert_rob@sirius.ru` | Ненашев Андрей Сергеевич | Конфликт интересов в заявке М20 |
+| Эксперт (Замещающий А) | `expert_ryabikova@sirius.ru` | Рябикова Татьяна Викторовна | Замещает Ненашева А.С. |
+| Эксперт (В отпуске) | `expert_vac@sirius.ru` | Сазонов Алексей Эдуардович | Статус `vacation` |
+| Эксперт (Замещающий А, Б) | `expert_karabelskiy@sirius.ru` | Карабельский Александр Владимирович | Замещает Сазонова А.Э. |
+| Эксперт (Маршрут Б) | `expert_koroleva@sirius.ru` | Королева Анна Павловна | Основной состав Б |
+| Эксперт (Замещающий Б) | `expert_sinyukhin@sirius.ru` | Синюхин Андрей Борисович | Замещает Королеву А.П. |
 | Администратор | `admin@sirius.ru` | Администратор Системы | Без доступа к текстам материалов |
 
 ---
@@ -371,13 +377,8 @@ npm audit --omit=dev
 Чек-лист QA: [docs/test-cases/qa_checklist.md](docs/test-cases/qa_checklist.md).
 
 
-## Локальный ИИ-ассистент КВЭК (в ветке `dev`)
+## Локальный ИИ-ассистент КВЭК и соответствие Инструкции / ТЗ
 
-В ветку `dev` интегрирован сворачиваемый **ИИ-чат КВЭК** (в правом нижнем углу экрана, недоступен Администратору по 152-ФЗ) с поддержкой дообучения на обезличенных эталонах КВЭК:
-1. **Без установки нейросети (из коробки):** работает встроенный гибридный локальный анализатор без дополнительной нагрузки на ОЗУ (подходит для слабых серверов).
-2. **С локальной LLM (`Ollama`, рекомендуется на ПК):**
-   ```bash
-   ollama pull qwen2.5:1.5b
-   OLLAMA_HOST=0.0.0.0 ollama serve
-   ```
-   При запущенном сервере Ollama чат автоматически подключается к модели `qwen2.5:1.5b` на хосте (`host.docker.internal:11434`).
+- **Изоляция и безопасность (152-ФЗ):** ИИ-чат доступен **исключительно назначенным экспертам и председателю КВЭК** только по их заявкам (администратор, секретарь и автор получают `403 Forbidden`). Встроена защита от посторонних запросов (оффтоп-фильтр), ограничение длины промпта (`1200` символов), анти-флуд (`6` запросов в минуту) и автоматическая подстройка контекста под доступные CPU/ОЗУ сервера.
+- **Автозапуск:** скрипт `./deploy.sh` автоматически запускает фоновую службу `Ollama` (если она установлена на сервере) и задаёт лимиты памяти контейнеров.
+- **Учёт всех шагов Инструкции КВЭК (01–06):** проверка строки аффилиации Университета «Сириус» (RU/EN), памятка согласования служебной записки в СЭД «Тесса» при внешней экспертизе (Шаг 05), подача на повторную экспертизу при изменении материалов, режим подачи заявок сотрудниками с автоблокировкой самоэкспертизы и учёт больничных.

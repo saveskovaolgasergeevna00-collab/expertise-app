@@ -348,6 +348,58 @@ export function ApplicationDetailModal({
               </div>
             )}
 
+
+            {app.status === 'extra_review' && (
+              <div className="alert" style={{ background: '#fffbeb', border: '1px solid #fcd34d', color: '#92400e', marginTop: 10 }}>
+                <strong>Шаг 05 Инструкции — Направление на внешнюю экспертизу (**):</strong>
+                <div style={{ fontSize: 13, marginTop: 4 }}>
+                  При отсутствии единого мнения комиссии отв. автор готовит служебную записку (СЗ) у руководителя проекта/НЦ и загружает в СЭД «Тесса» (Прочие СЗ). Согласующие: <b>ПО (Векуа А.Б.) → ФЭУ (Моор Ю.А.) → получатель ЦИСПТ (Денисенко Наталья Дмитриевна)</b>.
+                </div>
+              </div>
+            )}
+
+            {(app.status === 'approved' || app.status === 'archived') && (
+              <div style={{ marginTop: 10, padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, color: '#334155' }}>
+                  <b>(!) По Инструкции КВЭК:</b> если после получения ЭЗ материалы существенно изменились по сути и содержанию, требуется повторная экспертиза.
+                </span>
+                <button
+                  type="button"
+                  className="btn btn--secondary btn--sm"
+                  onClick={async () => {
+                    const csrf = document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+                    const res = await fetch('/api/applications', {
+                      method: 'POST',
+                      credentials: 'include',
+                      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+                      body: JSON.stringify({
+                        title: `${app.title} (новая редакция)`,
+                        title_ru: app.title_ru,
+                        material_type: app.material_type,
+                        coauthors: app.coauthors,
+                        editors: app.editors,
+                        publication_place: app.publication_place,
+                        publication_date: app.publication_date,
+                        language: app.language,
+                        direction: app.direction,
+                        pages_count: app.pages_count,
+                        is_student_work: app.is_student_work,
+                        supervisor_name: app.supervisor_name,
+                      }),
+                    });
+                    if (res.ok) {
+                      alert('Создан новый черновик для повторной экспертизы! Прикрепите обновлённый файл материала и отправьте заявку.');
+                      window.location.reload();
+                    } else {
+                      alert('Не удалось создать повторную заявку (проверьте срок 15 рабочих дней).');
+                    }
+                  }}
+                >
+                  🔄 Подать на повторную экспертизу
+                </button>
+              </div>
+            )}
+
             <div className="detail-meta">
               <div>
                 <span className="muted-sm">Статус:</span>{' '}
