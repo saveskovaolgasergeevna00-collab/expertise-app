@@ -426,6 +426,13 @@ export function ApplicationDetailModal({
               </div>
             )}
 
+
+            {app.status === 'on_signing' && (
+              <div className="alert alert--ok" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+                <span><strong>✅ Единогласно одобрено комиссией (3/3):</strong> все эксперты подтвердили отсутствие ограничений и подписали мнения. Готово к финальному утверждению Председателем КВЭК.</span>
+              </div>
+            )}
+
             <div className="detail-meta">
               <div>
                 <span className="muted-sm">Статус:</span>{' '}
