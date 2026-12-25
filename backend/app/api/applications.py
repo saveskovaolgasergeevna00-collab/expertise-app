@@ -1566,6 +1566,8 @@ from app.services.ai_adapter import chat_with_ai
 
 _AI_RATE: dict[int, list[float]] = {}
 
+from pydantic import Field
+
 class AiChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1200)
 
