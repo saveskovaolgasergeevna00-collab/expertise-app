@@ -52,6 +52,7 @@ import {
   UserInfo,
 } from '../types/domain';
 import { ProtectedDocumentViewer } from './ProtectedDocumentViewer';
+import { AiDocumentWorkspace } from './AiDocumentWorkspace';
 import { StatusBadge } from './StatusBadge';
 
 const FILE_KIND_LABELS: Record<string, string> = {
@@ -118,6 +119,8 @@ export function ApplicationDetailModal({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
+  const [aiSplitOpen, setAiSplitOpen] = useState(false);
+  const [aiAutoOpened, setAiAutoOpened] = useState(false);
 
   const [previewData, setPreviewData] = useState<{
     fileId: number;
@@ -305,13 +308,36 @@ export function ApplicationDetailModal({
   };
 
   const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
+  const isAssignedToMe = Boolean(app && isExpertOrChair && app.commission?.some((c) => c.expert_id === user.id));
+  useEffect(() => {
+    if (isAssignedToMe && !aiAutoOpened && app && ['in_review', 'extra_review', 'reviews_collected', 'on_signing'].includes(app.status)) {
+      setAiSplitOpen(true);
+      setAiAutoOpened(true);
+    }
+  }, [isAssignedToMe, aiAutoOpened, app]);
   const stageIndex = app ? getStageIndex(app.status) : -1;
 
   return (
     <div className="modal-backdrop" role="dialog" aria-modal="true">
+      {aiSplitOpen && app && (
+        <AiDocumentWorkspace
+          appId={app.id}
+          user={user}
+          onClose={() => setAiSplitOpen(false)}
+          onProceedToVerdict={() => {
+            setAiSplitOpen(false);
+            setTimeout(() => document.querySelector('.modal-card')?.scrollTo({ top: 99999, behavior: 'smooth' }), 80);
+          }}
+        />
+      )}
       <div className="modal-card">
         <div className="modal-card__head">
-          <div>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+            {isAssignedToMe && (
+              <button type="button" className="btn btn--primary btn--sm" style={{ alignSelf: 'flex-start' }} onClick={() => setAiSplitOpen(true)}>
+                🤖 Совмещённый просмотр документа + ИИ
+              </button>
+            )}
             <span className="muted-sm">
               {app?.reg_number || `Заявка #${applicationId}`} · Маршрут {app?.route || '—'}
             </span>

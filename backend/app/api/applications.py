@@ -1570,6 +1570,7 @@ from pydantic import Field
 
 class AiChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1200)
+    history: list[dict] = Field(default_factory=list)
 
 class AiTrainIn(BaseModel):
     pattern_note: str = Field(min_length=3, max_length=600)
@@ -1593,7 +1594,7 @@ def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: 
     dirs = [d.name for d in db.scalars(select(DirectoryItem).where(DirectoryItem.category == "direction", DirectoryItem.is_active == True)).all()]
     parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:2500] for f in app_obj.files if getattr(f, "extracted_text", None)]
     examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
-    res = chat_with_ai("\n".join(parts), payload.message.strip(), allowed_directions=dirs, examples=examples)
+    res = chat_with_ai("\n".join(parts), payload.message.strip(), allowed_directions=dirs, examples=examples, history=payload.history)
     log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
     db.commit()
     return res
@@ -1608,3 +1609,24 @@ def api_ai_train(app_id: int, payload: AiTrainIn, request: Request, current_user
     log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_id, {"route": "ai"}, request.client.host if request.client else "")
     db.commit()
     return {"ok": True, "total_examples": total}
+
+
+@router.get("/{app_id}/ai-context")
+def api_ai_context(app_id: int, request: Request, response: Response, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="Доступ разрешён только назначенным экспертам.")
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    files_out = []
+    for f in app_obj.files:
+        files_out.append({
+            "id": f.id,
+            "file_kind": f.file_kind,
+            "original_name": f.original_name,
+            "text": getattr(f, "extracted_text", "") or "",
+        })
+    response.headers["Cache-Control"] = "no-store"
+    log_audit(db, current_user, "AI_DOC_VIEW", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
+    db.commit()
+    return {"id": app_obj.id, "reg_number": app_obj.reg_number, "title": app_obj.title, "direction": app_obj.direction, "files": files_out}
