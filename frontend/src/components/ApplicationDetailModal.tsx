@@ -975,6 +975,31 @@ export function ApplicationDetailModal({
           >
             🤖 ИИ-подсветка рисков (Локальная модель)
           </button>
+          <button
+            type="button"
+            className="btn btn-secondary"
+            style={{ marginLeft: '8px' }}
+            onClick={async () => {
+              const note = window.prompt('Введите обезличенный вывод для дообучения ИИ (без ФИО и гостайны):', 'Статья по робототехнике без закрытых параметров — пункт А, Б');
+              if (!note) return;
+              const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+              const res = await fetch(`/api/applications/${application.id}/ai-train`, {
+                method: 'POST',
+                credentials: 'include',
+                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+                body: JSON.stringify({ pattern_note: note }),
+              });
+              if (res.ok) {
+                const d = await res.json();
+                alert(`Эталон сохранён! Всего подтверждённых примеров в базе ИИ: ${d.total_examples}`);
+              } else {
+                alert('Не удалось сохранить эталон (проверьте права роли).');
+              }
+            }}
+          >
+            🎓 Дообучить ИИ на кейсе
+          </button>
+
           <pre style={{ whiteSpace: 'pre-wrap', marginTop: '8px', fontSize: '13px', fontFamily: 'inherit' }} />
         </div>
 </div>
