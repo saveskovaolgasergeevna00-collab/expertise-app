@@ -393,7 +393,8 @@ def delete_admin_application(
     old_status = app.status
     reg_num = app.reg_number
 
-    db.delete(app)
+    app.status = "archived"
+    app.secretary_comment = "Помечено на удаление администратором (сохранено в архиве)"
     ip = resolve_client_ip(request)
     log_audit(
         db,
@@ -410,7 +411,7 @@ def delete_admin_application(
     )
     db.commit()
 
-    for stored_name in stored_filenames:
+    for stored_name in []:  # Soft-delete: файлы сохраняются в архиве
         try:
             (settings.UPLOAD_DIR / Path(stored_name).name).unlink(missing_ok=True)
         except OSError:
@@ -569,7 +570,7 @@ def delete_directory_item(
     if not item:
         raise HTTPException(status_code=404, detail="Запись справочника не найдена.")
     code = item.code
-    db.delete(item)
+    item.is_active = False
     ip = resolve_client_ip(request)
     log_audit(db, admin_user, "ADMIN_DELETE_DIRECTORY", "directory", item_id, {"code": code}, ip)
     db.commit()

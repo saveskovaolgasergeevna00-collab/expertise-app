@@ -451,6 +451,7 @@ def list_applications(
     if critical_only:
         results = [r for r in results if r["is_deadline_critical"]]
 
+    results.sort(key=lambda r: (not r["is_deadline_critical"], r["working_days_left"], -r["id"]))
     return results
 
 
@@ -1358,6 +1359,16 @@ def generate_conclusion(
         raise HTTPException(
             status_code=400,
             detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
+        )
+
+    has_dissent = any(
+        r.decision == "reject" or any(c in {"В", "Г", "Д", "Е", "Ж"} for c in (r.checkboxes or []))
+        for r in reviews
+    )
+    if has_dissent and app.status == "reviews_collected":
+        raise HTTPException(
+            status_code=400,
+            detail="Мнения экспертов разделились (нет единогласия 3/3): заключение не передаётся Председателю. Назначьте допэкспертизу или верните заявку на доработку через секретаря.",
         )
 
     decision, text = assemble_conclusion_text(app, reviews)
