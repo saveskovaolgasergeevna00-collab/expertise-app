@@ -1,3 +1,4 @@
+import { AiRightDrawer } from './components/AiRightDrawer';
 import { useEffect, useState } from 'react';
 import { fetchCurrentUser, logoutSession } from './api/applications';
 import { AdminDashboard } from './pages/AdminDashboard';
@@ -142,6 +143,7 @@ export function App() {
           </>
         )}
       </main>
+      <AiRightDrawer user={user} />
     </div>
   );
 }

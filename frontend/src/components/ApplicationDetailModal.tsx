@@ -1018,49 +1018,7 @@ export function ApplicationDetailModal({
         )}
       </div>
     
-        <div style={{ margin: '12px 0', padding: '12px', background: '#f0f9ff', borderRadius: '8px', border: '1px solid #bae6fd' }}>
-          <button
-            type="button"
-            className="btn btn--secondary btn--sm"
-            onClick={async (e) => {
-              const box = e.currentTarget.parentElement?.querySelector('pre') as HTMLElement;
-              if (box) box.textContent = '⏳ ИИ-ассистент анализирует материал...';
-              try {
-                const data = await runAiRiskCheck(app!.id);
-                if (box) box.textContent = `[${data.provider}]\n${data.summary}`;
-              } catch {
-                if (box) box.textContent = 'Не удалось выполнить ИИ-проверку.';
-              }
-            }}
-          >
-            🤖 ИИ-подсветка рисков (Локальная модель)
-          </button>
-          <button
-            type="button"
-            className="btn btn--secondary btn--sm"
-            style={{ marginLeft: '8px' }}
-            onClick={async () => {
-              const note = window.prompt('Введите обезличенный вывод для дообучения ИИ (без ФИО и гостайны):', 'Статья без закрытых параметров — пункты А, Б');
-              if (!note) return;
-              const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-              const res = await fetch(`/api/applications/${app!.id}/ai-train`, {
-                method: 'POST',
-                credentials: 'include',
-                headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-                body: JSON.stringify({ pattern_note: note }),
-              });
-              if (res.ok) {
-                const d = await res.json();
-                alert(`Эталон сохранён! Всего подтверждённых примеров в базе ИИ: ${d.total_examples}`);
-              } else {
-                alert('Не удалось сохранить эталон (проверьте права роли).');
-              }
-            }}
-          >
-            🎓 Дообучить ИИ на кейсе
-          </button>
-          <pre style={{ whiteSpace: 'pre-wrap', marginTop: '8px', fontSize: '13px', fontFamily: 'inherit' }} />
-        </div>
+        
 </div>
   );
 }
