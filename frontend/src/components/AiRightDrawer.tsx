@@ -3,7 +3,7 @@ import { fetchApplications } from '../api/applications';
 import { ApplicationSummary, UserInfo } from '../types/domain';
 
 export function AiRightDrawer({ user }: { user: UserInfo }) {
-  if (user.role === 'admin' || user.role === 'author') return null;
+  if (user.role !== 'expert' && user.role !== 'chair') return null;
   const [open, setOpen] = useState(false);
   const [apps, setApps] = useState<ApplicationSummary[]>([]);
   const [id, setId] = useState<number | ''>('');

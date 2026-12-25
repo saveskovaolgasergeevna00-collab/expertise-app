@@ -1,61 +1,70 @@
-import json
-import os
-import re
-import urllib.request
+import json, os, re, threading, urllib.request
 
-AI_BASE_URL = os.getenv("AI_BASE_URL", "http://host.docker.internal:11434")
+AI_BASE_URL = os.getenv("AI_BASE_URL", "http://" + "host.docker.internal:11434")
 AI_MODEL = os.getenv("AI_MODEL", "qwen2.5:1.5b")
+_CPUS = os.cpu_count() or 2
+_SEM = threading.Semaphore(1 if _CPUS <= 4 else 2)
 
+OFFTOPIC = [r"погод", r"анекдот", r"рецепт", r"курс валют", r"гороскоп", r"кто такие белки", r"стих", r"как дела"]
 RULES = [
     ("Пункт В (Гостайна / ДСП)", ["гостайн", "секретн", "дсп", "для служебного пользования", "закрыт"]),
-    ("Пункт Г / Д (Экспортный контроль ФСТЭК)", ["двойного назначения", "фстэк", "шифр", "криптограф", "бпла", "навигац", "радиолокац", "лазер", "токсин", "ядерн"]),
+    ("Пункт Г / Д (Экспортный контроль ФСТЭК)", ["двойного назначения", "фстэк", "шифр", "криптограф", "бпла", "навигац", "радиолокац", "лазер", "токсин", "патоген", "ядерн"]),
     ("Пункт Е (Объект ИС / Патентование)", ["патент", "ноу-хау", "изобретен", "полезн модель", "программ для эвм", "коммерческ тайн"]),
 ]
 
-def _tokenize(s: str) -> set[str]:
-    return {w for w in re.findall(r"[а-яёa-z0-9]{4,}", s.lower())}
+def _server_prof() -> dict:
+    ram = 1024
+    try:
+        with open("/proc/meminfo", encoding="utf-8") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    ram = int(line.split()[1]) // 1024
+                    break
+    except Exception:
+        pass
+    low = ram < 1800 or _CPUS <= 2
+    return {"ram": ram, "cpus": _CPUS, "low": low, "ctx": 1024 if low else 2048, "pred": 220 if low else 400, "chars": 1800 if low else 3500}
 
-def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None = None) -> dict:
-    examples = examples or []
-    few_shot = ("\nПодтверждённые эталоны КВЭК:\n" + "\n".join(f"- {e}" for e in examples[-8:])) if examples else ""
-    system_prompt = (
-        "Ты встроенный ИИ-ассистент Комиссии по экспортному контролю (КВЭК) Университета «Сириус». "
-        "Помогай анализировать научные материалы по пунктам А–Ж (гостайна, ДСП, списки ФСТЭК, технологии двойного назначения, ИС). "
-        "Отвечай чётко, структурированно и строго на русском языке." + few_shot
+def chat_with_ai(app_context: str, user_message: str, allowed_directions: list[str] | None = None, examples: list[str] | None = None) -> dict:
+    if any(re.search(p, user_message.lower().strip()) for p in OFFTOPIC):
+        return {"provider": "🛡️ Фильтр регламента КВЭК", "reply": "Я отвечаю только на вопросы экспертизы заявок по чек-боксам А–Ж (ФСТЭК, гостайна, ИС) в рамках утверждённых направлений.", "is_real_llm": False}
+
+    prof = _server_prof()
+    dirs = ", ".join(allowed_directions) if allowed_directions else "Математическая робототехника, Биология и медицина, ИИ"
+    few = ("\nЭталоны КВЭК:\n" + "\n".join(f"- {e}" for e in (examples or [])[-5:])) if examples else ""
+    sys_p = (
+        f"Ты узкоспециализированный ИИ-ассистент эксперта КВЭК Сириус. Направления сайта: {dirs}. "
+        "Твоя ЕДИНСТВЕННАЯ задача — проверять текст заявки по чек-боксам А–Ж (гостайна, ДСП, списки ФСТЭК, биобезопасность, ИС). "
+        "ЗАПРЕЩЕНО отвечать на общие или бытовые вопросы не по тексту заявки. На любой посторонний вопрос ответь строго: "
+        "«Запрос выходит за рамки регламента экспертной оценки КВЭК». Отвечай кратко на русском языке." + few
     )
-    full_user = f"Контекст заявки:\n{app_context[:3500]}\n\nВопрос пользователя: {user_message}"
-
+    if not _SEM.acquire(timeout=15):
+        return {"provider": f"⏳ Очередь сервера ({prof['cpus']} CPU / {prof['ram']} МБ)", "reply": "Сервер занят запросами других экспертов. Повторите через 10 секунд.", "is_real_llm": False}
     try:
         req = urllib.request.Request(
             f"{AI_BASE_URL}/api/chat",
             data=json.dumps({
                 "model": AI_MODEL,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": full_user},
-                ],
+                "messages": [{"role": "system", "content": sys_p}, {"role": "user", "content": f"Заявка:\n{app_context[:prof['chars']]}\n\nЗапрос эксперта: {user_message}"}],
                 "stream": False,
-                "options": {"temperature": 0.25},
+                "options": {"temperature": 0.1, "num_ctx": prof["ctx"], "num_predict": prof["pred"], "num_thread": max(1, prof["cpus"] - 1)},
             }).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
-        with urllib.request.urlopen(req, timeout=120) as r:
-            body = json.loads(r.read().decode("utf-8"))
-            ans = body["message"]["content"]
-            return {"provider": f"🟢 Локальная нейросеть {AI_MODEL}", "reply": ans, "is_real_llm": True}
-    except Exception as err:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            ans = json.loads(r.read().decode("utf-8"))["message"]["content"]
+            mode = "Эконом VPS" if prof["low"] else "Стандарт"
+            return {"provider": f"🟢 Локальная ИИ {AI_MODEL} ({mode} · {prof['cpus']} CPU / {prof['ram']} МБ)", "reply": ans, "is_real_llm": True}
+    except Exception:
         low = (app_context + " " + user_message).lower()
-        findings = [f"• {lbl}: найдены маркеры ({', '.join(m)})." for lbl, w in RULES if (m := [x for x in w if x in low])]
-        t_words = _tokenize(app_context + " " + user_message)
-        for ex in examples:
-            if len(t_words & _tokenize(ex)) >= 2:
-                findings.append(f"• Эталон КВЭК: {ex}")
-        if not findings:
-            findings.append("• Явных маркеров гостайны, списков ФСТЭК и ИС не найдено (пункты А, Б).")
-        findings.append(f"\n(Офлайн-режим: {err}).")
-        return {"provider": "🟡 Встроенный офлайн-движок", "reply": "\n".join(findings), "is_real_llm": False}
+        hits = [f"• {lbl}: найдены маркеры ({', '.join(m)})." for lbl, w in RULES if (m := [x for x in w if x in low])]
+        if not hits:
+            hits.append("• Пункты А, Б: стоп-маркеров гостайны, списков ФСТЭК и ИС в тексте заявки не выявлено.")
+        return {"provider": f"🟡 Офлайн-движок КВЭК ({prof['ram']} МБ ОЗУ)", "reply": "\n".join(hits), "is_real_llm": False}
+    finally:
+        _SEM.release()
 
 def analyze_sensitive_fragments(text: str, examples: list[str] | None = None) -> dict:
-    res = chat_with_ai(text, "Проведи экспресс-проверку материала по пунктам А–Ж.", examples)
+    res = chat_with_ai(text, "Проведи краткую проверку по чек-боксам А–Ж.", examples=examples)
     return {"provider": res["provider"], "summary": res["reply"]}

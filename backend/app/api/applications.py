@@ -1377,7 +1377,7 @@ def train_ai_on_case(
     app_id: int,
     payload: AiTrainPayload,
     request: Request,
-    current_user: User = Depends(require_roles("expert", "chair", "secretary")),
+    current_user: User = Depends(require_roles("expert", "chair")),
     db: Session = Depends(get_db),
 ):
     app_obj = db.get(Application, app_id)
@@ -1397,24 +1397,29 @@ import time as _time
 _AI_RATE_BUCKET: dict[int, list[float]] = {}
 
 class AiChatPayload(BaseModel):
-    message: str = Field(min_length=1, max_length=2000)
+    message: str = Field(min_length=1, max_length=1200)
 
 @router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
-def run_ai_chat(app_id: int, payload: AiChatPayload, request: Request, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def run_ai_chat(app_id: int, payload: AiChatPayload, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
     now_ts = _time.time()
     hist = [t for t in _AI_RATE_BUCKET.get(current_user.id, []) if now_ts - t < 60]
-    if len(hist) >= 10:
-        raise HTTPException(status_code=429, detail="Слишком много запросов к ИИ (лимит: 10 в минуту).")
+    if len(hist) >= 6:
+        raise HTTPException(status_code=429, detail="Лимит запросов к ИИ (не более 6 в минуту на эксперта).")
     hist.append(now_ts)
     _AI_RATE_BUCKET[current_user.id] = hist
-    if current_user.role == "admin":
-        raise HTTPException(status_code=403, detail="Администратор не имеет доступа к материалам.")
+
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="ИИ доступен только по заявкам, где вы назначены экспертом.")
+
     app_obj = db.get(Application, app_id)
     if not app_obj:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
-    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:3000] for f in app_obj.files if getattr(f, "extracted_text", None)]
+
+    from app.models.models import DirectoryItem
+    dirs = [d.name for d in db.scalars(select(DirectoryItem).where(DirectoryItem.category == "direction", DirectoryItem.is_active == True)).all()]
+    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:2500] for f in app_obj.files if getattr(f, "extracted_text", None)]
     examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
-    res = chat_with_ai("\n".join(parts), payload.message.strip(), examples)
+    res = chat_with_ai("\n".join(parts), payload.message.strip(), allowed_directions=dirs, examples=examples)
     log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"provider": res["provider"]}, request.client.host if request.client else "")
     db.commit()
     return res
