@@ -431,7 +431,12 @@ export function ApplicationWizard({
               accept=".docx,.pdf,.doc,.txt"
               onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
             />
-            {materialFile && <span className="muted-sm">Выбран файл: {materialFile.name}</span>}
+            {materialFile && (
+              <span className="muted-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                Выбран файл: {materialFile.name}
+                <button type="button" onClick={() => setMaterialFile(null)} style={{ background: 'none', border: 'none', color: '#dc2626', fontWeight: 800, cursor: 'pointer', fontSize: 15 }} title="Убрать файл">✕</button>
+              </span>
+            )}
           </div>
 
           {language !== 'ru' && (
@@ -446,7 +451,12 @@ export function ApplicationWizard({
                 accept=".docx,.pdf,.doc,.txt"
                 onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
               />
-              {abstractFile && <span className="muted-sm">Выбран файл: {abstractFile.name}</span>}
+              {abstractFile && (
+                <span className="muted-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                  Выбран файл: {abstractFile.name}
+                  <button type="button" onClick={() => setAbstractFile(null)} style={{ background: 'none', border: 'none', color: '#dc2626', fontWeight: 800, cursor: 'pointer', fontSize: 15 }} title="Убрать файл">✕</button>
+                </span>
+              )}
             </div>
           )}
 

@@ -1263,3 +1263,32 @@ def archive_application(
     log_audit(db, current_user, "ARCHIVE_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+@router.delete("/{app_id}/files/{file_id}", dependencies=[Depends(verify_csrf)])
+def delete_application_file(
+    app_id: int,
+    file_id: int,
+    request: Request,
+    current_user: User = Depends(require_roles("author")),
+    db: Session = Depends(get_db),
+):
+    app = db.get(Application, app_id)
+    if not app or app.author_id != current_user.id:
+        raise HTTPException(status_code=403, detail="Нет прав на удаление файла этой заявки.")
+    if app.status not in ("draft", "returned"):
+        raise HTTPException(status_code=400, detail="Удалять файлы можно только в черновике или возвращённой заявке.")
+    f_rec = db.query(ApplicationFile).filter(ApplicationFile.id == file_id, ApplicationFile.application_id == app_id).first()
+    if not f_rec:
+        raise HTTPException(status_code=404, detail="Файл не найден.")
+    try:
+        from pathlib import Path as _P
+        _P(f_rec.storage_path).unlink(missing_ok=True)
+    except Exception:
+        pass
+    fname = f_rec.original_name
+    db.delete(f_rec)
+    ip = request.client.host if request.client else ""
+    log_audit(db, current_user, "DELETE_FILE", "application", app.id, {"file_id": file_id, "filename": fname}, ip)
+    db.commit()
+    return _serialize_application_detail(db, app)

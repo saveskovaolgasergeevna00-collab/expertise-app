@@ -1,3 +1,14 @@
+
+const deleteAppFile = async (appId: number, fileId: number) => {
+  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+  const res = await fetch(`/api/applications/${appId}/files/${fileId}`, {
+    method: 'DELETE',
+    credentials: 'include',
+    headers: { 'X-CSRF-Token': csrf },
+  });
+  if (!res.ok) throw new Error('Не удалось удалить файл');
+  return res.json();
+};
 import { useEffect, useState } from 'react';
 import {
   acceptApplication,
@@ -383,7 +394,24 @@ export function ApplicationDetailModal({
                       f.file_kind === 'material' || f.file_kind === 'abstract_ru';
                     const allowDownload = !(isExpertOrChair && isManuscript);
                     return (
-                      <li key={f.id} className="file-list__item">
+                      <li key={f.id} className="file-list__item" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                        {(app.status === 'draft' || app.status === 'returned') && (
+                          <button
+                            type="button"
+                            title="Удалить ошибочный файл"
+                            style={{ background: '#fee2e2', color: '#b91c1c', border: 'none', borderRadius: 6, padding: '2px 8px', fontWeight: 700, cursor: 'pointer' }}
+                            onClick={async () => {
+                              try {
+                                await deleteAppFile(app.id, f.id);
+                                window.location.reload();
+                              } catch {
+                                alert('Ошибка при удалении файла');
+                              }
+                            }}
+                          >
+                            ✕ Удалить
+                          </button>
+                        )}
                         <div>
                           <strong>{f.original_filename}</strong>{' '}
                           <span className="muted-sm">
