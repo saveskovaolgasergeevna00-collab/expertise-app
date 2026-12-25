@@ -1,6 +1,9 @@
-import os, json, re, urllib.request
+import json
+import os
+import re
+import urllib.request
 
-AI_BASE_URL = os.getenv("AI_BASE_URL", "http://docker.internal")
+AI_BASE_URL = os.getenv("AI_BASE_URL", "http://host.docker.internal:11434")
 AI_MODEL = os.getenv("AI_MODEL", "qwen2.5:1.5b")
 
 RULES = [
@@ -18,7 +21,7 @@ def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None
     system_prompt = (
         "Ты встроенный ИИ-ассистент Комиссии по экспортному контролю (КВЭК) Университета «Сириус». "
         "Помогай анализировать научные материалы по пунктам А–Ж (гостайна, ДСП, списки ФСТЭК, технологии двойного назначения, ИС). "
-        "Отвечай чётко и строго на русском языке." + few_shot
+        "Отвечай чётко, структурированно и строго на русском языке." + few_shot
     )
     full_user = f"Контекст заявки:\n{app_context[:3500]}\n\nВопрос пользователя: {user_message}"
 
@@ -27,14 +30,19 @@ def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None
             f"{AI_BASE_URL}/api/chat",
             data=json.dumps({
                 "model": AI_MODEL,
-                "messages": [{"role": "system", "content": system_prompt}, {"role": "user", "content": full_user}],
-                "stream": False, "options": {"temperature": 0.25},
+                "messages": [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": full_user},
+                ],
+                "stream": False,
+                "options": {"temperature": 0.25},
             }).encode("utf-8"),
-            headers={"Content-Type": "application/json", "Authorization": "Bearer local"},
+            headers={"Content-Type": "application/json"},
             method="POST",
         )
         with urllib.request.urlopen(req, timeout=120) as r:
-            ans = json.loads(r.read().decode("utf-8"))["message"]["content"]
+            body = json.loads(r.read().decode("utf-8"))
+            ans = body["message"]["content"]
             return {"provider": f"🟢 Локальная нейросеть {AI_MODEL}", "reply": ans, "is_real_llm": True}
     except Exception as err:
         low = (app_context + " " + user_message).lower()
@@ -45,7 +53,7 @@ def chat_with_ai(app_context: str, user_message: str, examples: list[str] | None
                 findings.append(f"• Эталон КВЭК: {ex}")
         if not findings:
             findings.append("• Явных маркеров гостайны, списков ФСТЭК и ИС не найдено (пункты А, Б).")
-        findings.append("\n(Офлайн-режим: {err}).")
+        findings.append(f"\n(Офлайн-режим: {err}).")
         return {"provider": "🟡 Встроенный офлайн-движок", "reply": "\n".join(findings), "is_real_llm": False}
 
 def analyze_sensitive_fragments(text: str, examples: list[str] | None = None) -> dict:
