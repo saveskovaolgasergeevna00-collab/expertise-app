@@ -418,7 +418,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
         {tab === 'applications' && (
           <div>
             <p className="muted-sm" style={{ marginTop: 0 }}>
-              Отображаются только метаданные заявок (без доступа к текстам материалов, файлам и мнениям экспертов). Удаление безвозвратно стирает заявку и приложенные файлы.
+              Доступны только сведения о заявках. При переносе в архив файлы, назначения и заключения сохраняются.
             </p>
             <div className="filters-bar">
               <input
@@ -456,25 +456,27 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     </div>
                     <div className="file-list__actions">
                       <StatusBadge status={app.status} />
-                      <button
-                        type="button"
-                        className="btn btn--danger btn--sm"
-                        onClick={() =>
-                          setConfirmState({
-                            title: 'Удалить заявку безвозвратно?',
-                            message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) и все приложенные к ней файлы, назначения и заключения будут полностью удалены.`,
-                            confirmLabel: 'Удалить заявку',
-                            danger: true,
-                            onConfirm: async () => {
-                              await deleteAdminApplication(app.id);
-                              setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} удалена.`);
-                              await loadTab();
-                            },
-                          })
-                        }
-                      >
-                        Удалить
-                      </button>
+                      {app.status !== 'archived' && (
+                        <button
+                          type="button"
+                          className="btn btn--danger btn--sm"
+                          onClick={() =>
+                            setConfirmState({
+                              title: 'Перенести заявку в архив?',
+                              message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) перейдёт в архив вместе с файлами, назначениями и заключениями.`,
+                              confirmLabel: 'Перенести в архив',
+                              danger: true,
+                              onConfirm: async () => {
+                                await deleteAdminApplication(app.id);
+                                setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} перенесена в архив.`);
+                                await loadTab();
+                              },
+                            })
+                          }
+                        >
+                          Перенести в архив
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
