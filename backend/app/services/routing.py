@@ -1,6 +1,6 @@
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
@@ -11,20 +11,26 @@ from app.models.models import Application, CommissionAssignment, ExpertProfile, 
 RU_HOLIDAYS_2026_2027: set[date] = {
     # 2026
     date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3), date(2026, 1, 4),
-    date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8),
+    date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8), date(2026, 1, 9),
     date(2026, 2, 23), date(2026, 3, 8), date(2026, 3, 9),
     date(2026, 5, 1), date(2026, 5, 9), date(2026, 5, 11),
     date(2026, 6, 12), date(2026, 11, 4), date(2026, 12, 31),
     # 2027
     date(2027, 1, 1), date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 4),
     date(2027, 1, 5), date(2027, 1, 6), date(2027, 1, 7), date(2027, 1, 8),
-    date(2027, 2, 23), date(2027, 3, 8),
+    date(2027, 2, 22), date(2027, 2, 23), date(2027, 3, 8),
     date(2027, 5, 1), date(2027, 5, 3), date(2027, 5, 9), date(2027, 5, 10),
-    date(2027, 6, 12), date(2027, 6, 14), date(2027, 11, 4),
+    date(2027, 6, 12), date(2027, 6, 14), date(2027, 11, 4), date(2027, 11, 5), date(2027, 12, 31),
 }
 
 
+def sirius_today() -> date:
+    return datetime.now(timezone(timedelta(hours=3))).date()
+
+
 def is_working_day(day: date) -> bool:
+    if day == date(2027, 2, 20):
+        return True
     return day.weekday() < 5 and day not in RU_HOLIDAYS_2026_2027
 
 
@@ -55,7 +61,7 @@ def validate_publication_deadline(
     today: date | None = None,
     min_working_days: int = 15,
 ) -> tuple[bool, int]:
-    ref_today = today or date.today()
+    ref_today = today or sirius_today()
     days_left = count_working_days(ref_today, publication_date)
     return days_left >= min_working_days, days_left
 

@@ -1,42 +1,12 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useState } from 'react';
 import {
   createApplication,
+  fetchPublicationDeadline,
   generateAuthorRef,
   submitApplication,
   uploadApplicationFile,
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
-
-const RU_HOLIDAYS = new Set([
-  '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05',
-  '2026-01-06', '2026-01-07', '2026-01-08', '2026-02-23', '2026-03-08',
-  '2026-03-09', '2026-05-01', '2026-05-09', '2026-05-11', '2026-06-12',
-  '2026-11-04', '2026-12-31',
-  '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05',
-  '2027-01-06', '2027-01-07', '2027-01-08', '2027-02-23', '2027-03-08',
-  '2027-05-01', '2027-05-03', '2027-05-09', '2027-05-10', '2027-06-12',
-  '2027-06-14', '2027-11-04',
-]);
-
-function countWorkingDays(targetIso: string): number {
-  if (!targetIso) return 0;
-  const target = new Date(targetIso + 'T00:00:00');
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (target <= today) return 0;
-  let count = 0;
-  const cur = new Date(today);
-  cur.setDate(cur.getDate() + 1);
-  while (cur <= target) {
-    const day = cur.getDay();
-    const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-    if (day !== 0 && day !== 6 && !RU_HOLIDAYS.has(iso)) {
-      count++;
-    }
-    cur.setDate(cur.getDate() + 1);
-  }
-  return count;
-}
 
 export function ApplicationWizard({
   user,
@@ -76,11 +46,23 @@ export function ApplicationWizard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const workingDays = useMemo(
-    () => countWorkingDays(publicationDate),
-    [publicationDate]
-  );
-  const dateTooSoon = Boolean(publicationDate) && workingDays < 15;
+  const [deadline, setDeadline] = useState<Awaited<ReturnType<typeof fetchPublicationDeadline>> | null>(null);
+  const [deadlineError, setDeadlineError] = useState(false);
+  const workingDays = deadline?.working_days_left;
+  const dateTooSoon = deadline?.allowed === false;
+
+  useEffect(() => {
+    setDeadline(null);
+    setDeadlineError(false);
+    if (!publicationDate) return;
+    const controller = new AbortController();
+    fetchPublicationDeadline(publicationDate, controller.signal)
+      .then(setDeadline)
+      .catch(() => {
+        if (!controller.signal.aborted) setDeadlineError(true);
+      });
+    return () => controller.abort();
+  }, [publicationDate]);
 
   const parseNames = (raw: string): string[] =>
     raw
@@ -311,7 +293,10 @@ export function ApplicationWizard({
               value={publicationDate}
               onChange={(e) => setPublicationDate(e.target.value)}
             />
-            {publicationDate && (
+            {publicationDate && deadlineError && (
+              <span className="field-error">Срок будет проверен при отправке заявки.</span>
+            )}
+            {publicationDate && deadline && (
               <span className={dateTooSoon ? 'field-error' : 'muted-sm'}>
                 {dateTooSoon
                   ? `Осталось ${workingDays} раб. дн. (требуется >= 15 раб. дн.) — отправка будет заблокирована.`
@@ -515,7 +500,7 @@ export function ApplicationWizard({
             <div><span className="muted-sm">Направление:</span> {direction}</div>
             <div><span className="muted-sm">Место публикации:</span> {publicationPlace || '—'}</div>
             <div>
-              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} ({workingDays} р.д.)
+              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} {deadline && '(' + workingDays + ' р.д.)'}
             </div>
             <div><span className="muted-sm">Язык / Объем:</span> {language.toUpperCase()} / {pagesCount} л.</div>
             <div><span className="muted-sm">Авторы:</span> {coauthorsText || '—'}</div>
@@ -563,7 +548,7 @@ export function ApplicationWizard({
             Далее →
           </button>
         ) : (
-          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon}>
+          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon || (!deadline && !deadlineError)}>
             {busy ? 'Отправка…' : 'Подписать и отправить на проверку'}
           </button>
         )}

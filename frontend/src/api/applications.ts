@@ -116,6 +116,13 @@ export interface CreateApplicationInput {
   submit?: boolean;
 }
 
+export function fetchPublicationDeadline(publicationDate: string, signal: AbortSignal) {
+  return apiFetch<{ allowed: boolean; working_days_left: number; max_upload_bytes: number }>(
+    '/applications/publication-deadline?publication_date=' + encodeURIComponent(publicationDate),
+    { signal }
+  );
+}
+
 export async function createApplication(
   payload: CreateApplicationInput
 ): Promise<ApplicationDetail> {

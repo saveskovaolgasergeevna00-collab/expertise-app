@@ -43,9 +43,9 @@ from app.services.files import (
 from app.services.routing import (
     add_working_days,
     auto_select_commission,
-    count_working_days,
     determine_route,
     has_conflict_of_interest,
+    sirius_today,
     validate_publication_deadline,
 )
 
@@ -147,8 +147,8 @@ def _serialize_application_summary(
     assignments: list[CommissionAssignment] | None = None,
     reviews: list[ExpertReview] | None = None,
 ) -> dict:
-    days_left = count_working_days(date.today(), app.publication_date)
-    is_critical = app.status in ACTIVE_STATUSES and days_left < 15
+    deadline_ok, days_left = validate_publication_deadline(app.publication_date)
+    is_critical = app.status in ACTIVE_STATUSES and not deadline_ok
     try:
         coauthors = json.loads(app.coauthors_json or "[]")
     except json.JSONDecodeError:
@@ -550,6 +550,19 @@ def create_application(
     log_audit(db, current_user, "CREATE_APPLICATION", "application", app.id, {"status": app.status}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+@router.get("/publication-deadline")
+def publication_deadline(
+    publication_date: date,
+    current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
+):
+    allowed, days_left = validate_publication_deadline(publication_date)
+    return {
+        "allowed": allowed,
+        "working_days_left": days_left,
+        "max_upload_bytes": settings.MAX_UPLOAD_BYTES,
+    }
 
 
 @router.get("/{app_id}")
@@ -997,7 +1010,7 @@ def accept_application(
     app.accepted_at = datetime.now(timezone.utc)
     app.status = "accepted"
     if not app.review_deadline:
-        app.review_deadline = add_working_days(date.today(), 7)
+        app.review_deadline = add_working_days(sirius_today(), 7)
 
     if not app.reg_number:
         year = date.today().year
@@ -1145,7 +1158,7 @@ def auto_route_application(
                 detail="Для начала экспертизы назначьте доступного председателя КВЭК.",
             )
         app.route = selection["route"]
-        app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(date.today(), 7)
+        app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(sirius_today(), 7)
         new_member_ids = [m["expert_id"] for m in selection["members"]]
         db.query(CommissionAssignment).filter(CommissionAssignment.application_id == app.id).delete()
         db.query(ExpertReview).filter(
