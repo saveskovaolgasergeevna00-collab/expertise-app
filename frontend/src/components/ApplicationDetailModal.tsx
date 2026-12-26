@@ -66,6 +66,13 @@ const FILE_KIND_LABELS: Record<string, string> = {
   conclusion_docx: 'Экспертное заключение (DOCX)',
 };
 
+const CONCLUSION_DECISIONS: Record<string, string> = {
+  approved: 'Комиссия рекомендует разрешить публикацию',
+  rejected: 'Открытая публикация запрещена',
+  extra_review: 'Требуется дополнительная экспертиза',
+  returned: 'Материал нужно вернуть автору на доработку',
+};
+
 const WORKFLOW_STAGES: Array<{ key: string; label: string }> = [
   { key: 'pending', label: '1. Подача' },
   { key: 'accepted', label: '2. Проверка' },
@@ -320,6 +327,9 @@ export function ApplicationDetailModal({
   const canAssignCommission = app?.status === 'accepted' || app?.status === 'in_review' || app?.status === 'extra_review';
   const isAssignedToMe = isExpertOrChair && app?.commission.some((member) => member.expert_id === user.id);
 
+  const canRepeatReview = isOwnApplication && (
+    app?.status === 'approved' || (app?.status === 'archived' && app.conclusion_decision === 'approved')
+  );
   const stageIndex = app ? getStageIndex(app.status) : -1;
 
   return (
@@ -389,7 +399,7 @@ export function ApplicationDetailModal({
               </div>
             )}
 
-            {isOwnApplication && (app.status === 'approved' || app.status === 'archived') && (
+            {canRepeatReview && (
               <div style={{ marginTop: 10, padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12.5, color: '#334155' }}>
                   <b>(!) По Инструкции КВЭК:</b> если после получения ЭЗ материалы существенно изменились по сути и содержанию, требуется повторная экспертиза.
@@ -434,7 +444,11 @@ export function ApplicationDetailModal({
 
             {app.status === 'on_signing' && (
               <div className="alert alert--ok" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <span><strong>✅ Единогласно одобрено комиссией (3/3):</strong> все эксперты подтвердили отсутствие ограничений и подписали мнения. Готово к финальному утверждению Председателем КВЭК.</span>
+                <span>
+                  <strong>{CONCLUSION_DECISIONS[app.conclusion_decision || ''] || 'Заключение сформировано'}</strong>
+                  {' · '}Мнения экспертов ({app.reviews.length} / {app.commission.length}).
+                  Заключение передано на утверждение председателю КВЭК.
+                </span>
               </div>
             )}
 
