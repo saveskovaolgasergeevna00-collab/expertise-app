@@ -1,270 +1,260 @@
-# Экспертиза-Сириус
+# «Экспертиза-Сириус»
 
-Веб-система автоматизации внутреннего экспертного контроля материалов, предназначенных к открытому опубликованию в АНОО ВО «Университет «Сириус» (кейс хакатона **HACK 2026/27**).
-
----
+Веб-система автоматизации внутреннего экспертного контроля материалов к открытому опубликованию для КВЭК АНОО ВО «Университет «Сириус».
 
 ## Содержание
 
-- [Архитектура и стек](#архитектура-и-стек)
-- [Требования](#требования)
-- [Полная установка и запуск через Docker Compose](#полная-установка-и-запуск-через-docker-compose)
-- [Локальная установка без Docker (для разработки)](#локальная-установка-без-docker-для-разработки)
-- [Тестовые учетные записи (М12)](#тестовые-учетные-записи-м12)
-- [Переменные окружения](#переменные-окружения)
-- [Структура проекта](#структура-проекта)
-- [Информационная безопасность и 152-ФЗ](#информационная-безопасность-и-152-фз)
-- [Проверка и автотесты](#проверка-и-автотесты)
+* [О проекте](#о-проекте)
+* [Архитектура и состав сервисов](#архитектура-и-состав-сервисов)
+* [Запуск на Windows](#запуск-на-windows)
+* [Запуск на Linux](#запуск-на-linux)
+* [Конфигурация окружения](#конфигурация-окружения)
+* [Тестовые учётные записи](#тестовые-учётные-записи)
+* [Тестирование и работа разработчика](#тестирование-и-работа-разработчика)
+* [Диагностика частых проблем](#диагностика-частых-проблем)
 
 ---
 
-## Архитектура и стек
+## О проекте
 
-- **Frontend (`frontend/`):** React 18 + TypeScript + Parcel. В Docker собирается в статический бандл и отдаётся через `nginx:1.27-alpine` на порту `3000` (контейнер слушает `8080`). Запросы `/api/*` проксируются Nginx на `http://backend:8000/*`.
-- **Backend (`backend/`):** FastAPI (Python 3.12) + SQLAlchemy 2.0 + Pydantic + ReportLab (PDF с `DejaVuSans`) + `python-docx` (DOCX) + `pypdf`. Точка входа: `app.main:app`, healthcheck: `GET /health`.
-- **База данных (`db`):** PostgreSQL 16 (`postgres:16-alpine`). При первом запуске таблицы и синтетические тестовые данные (М12) создаются автоматически.
-- **Хранилище файлов:** Docker-том `backend_uploads` (файлы хранятся под UUID-именами).
-- **Внешние справочные ресурсы:** `https://www.ecguide.ru/` и `https://fstec.ru/` (поиск по спискам контролируемых товаров и технологий ФСТЭК).
+Система переводит процесс подачи, проверки, распределения и согласования материалов к открытому опубликованию в единый цифровой контур с разграничением прав доступа и автоматизированным контролем ограничений.
 
-Интеграция с корпоративным Yandex SSO предусмотрена на следующие итерации; в текущей версии реализована полноценная регистрация авторов, вход по паролю (`PBKDF2-HMAC-SHA256` + `HttpOnly` JWT-сессия) и Личный кабинет для каждой роли.
+### Ключевые возможности
 
----
+* **Ролевая модель доступа (RBAC):** отдельные рабочие сценарии для автора, секретаря КВЭК, председателя КВЭК, профильных экспертов и администратора ИБ.
+* **Контроль ограничений при назначении экспертов:** учёт предметной области (робототехника, биология и др.), статуса отсутствия (отпуск / больничный) и конфликта интересов.
+* **Локальный ИИ-контур (опционально):** работа с локальной языковой моделью `qwen2.5:1.5b` через Ollama без передачи проверяемых материалов во внешние облачные сервисы.
+* **Безопасность и верификация:** раздельные учётные данные БД для администратора и приложения, настройка защищённых cookie для production-контура и 14 сквозных автотестов безопасности и бизнес-логики (`pytest`).
 
-## Требования
+### Рекомендуемый маршрут демонстрации (для жюри)
 
-### Вариант 1: Docker (рекомендуется)
-- Git
-- Docker Engine **24+** (или Docker Desktop)
-- Docker Compose **v2+** (`docker compose version`)
-- Свободный порт: **`3000`** (веб-интерфейс по HTTP) или **`80` / `443`** (HTTPS через `docker-compose.tls.yml`). Контейнер `backend` (`8000`) изолирован во внутренней сети Docker, а `db` (`5432`) привязан только к `127.0.0.1`.
-
-### Вариант 2: Без Docker (локальная разработка)
-- Git
-- Python **3.12** (на Python 3.14 см. примечание в разделе локальной установки)
-- Node.js **20+** (проверено на **v22**) и `npm`
+1. Разверните систему с `DEMO_MODE=true` по инструкции для [Windows](#запуск-на-windows) или [Linux](#запуск-на-linux) и откройте `http://localhost:3000`.
+2. Используйте учётные записи из раздела [Тестовые учётные записи](#тестовые-учётные-записи), чтобы пройти путь материала по ролям: **Автор → Секретарь КВЭК → Профильный эксперт → Председатель КВЭК**, а также проверить ограничения для экспертов в отпуске (`expert_sazonov@sirius.ru`) и с конфликтом интересов (`expert_karabelskiy@sirius.ru`).
+3. Запустите набор сквозных автотестов командой `docker compose exec -T backend python -m pytest -v` (ожидаемый результат — `14/14 passed`).
 
 ---
 
-## Полная установка и запуск через Docker Compose
+## Архитектура и состав сервисов
 
-### 1. Клонирование репозитория
+Проект оркестрируется через **Docker Compose** и состоит из следующих компонентов:
 
-```bash
-git clone https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git
-cd expertise-app
+| Компонент | Назначение | Доступ / Статус |
+|---|---|---|
+| `frontend` | Клиентское веб-приложение (Node.js / npm сборка) | `http://localhost:3000` (`Up`) |
+| `backend` | Серверная логика на Python, RBAC, автотесты `pytest` | Внутренний сервис (`healthy`) |
+| `db` | Реляционная база данных PostgreSQL | Внутренний сервис (`healthy`) |
+| `Ollama` *(хост, опционально)* | Локальный инференс модели `qwen2.5:1.5b` | Хост-сервис (`OLLAMA_HOST=0.0.0.0`) |
+
+### Системные требования
+
+* **Общие:** свободный порт `3000`, доступ в интернет для первичной загрузки образов Docker (и модели `qwen2.5:1.5b` при использовании Ollama).
+* **Windows:** Windows 10/11, **Docker Desktop** (с включённым **WSL 2**), **Git**, **Python 3**.
+* **Linux:** Ubuntu / Debian / Pop!_OS / Astra (`apt`), Fedora / RHEL (`dnf`), Arch (`pacman`) или openSUSE (`zypper`) — зависимости устанавливаются автоматически скриптом ниже.
+
+---
+
+## Запуск на Windows
+
+### Первая установка и запуск (PowerShell)
+
+#### Шаг 1. Запустите Docker Desktop
+
+Откройте **Docker Desktop** через меню «Пуск» и дождитесь полной загрузки. Проверить готовность можно в PowerShell командой:
+
+```powershell
+docker info
 ```
 
-### 2. Настройка переменных окружения
+#### Шаг 2. Скачайте проект
 
-Скопируйте шаблон `.env.example` в `.env`:
+В PowerShell выполните по очереди:
 
-```bash
-cp .env.example .env
+```powershell
+cd "$env:USERPROFILE\Downloads"
+git clone --branch main --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git) expertise-app-local
+cd expertise-app-local
 ```
 
-*(В Windows PowerShell: `Copy-Item .env.example .env`)*
+#### Шаг 3. Настройте `.env`
 
-Сгенерируйте случайные значения для `POSTGRES_PASSWORD`, `POSTGRES_APP_PASSWORD` и `SECRET_KEY` и пропишите их в `.env` (например, через Python):
+Создайте и откройте файл настроек (если `.env` уже существует, первую команду пропустите):
 
-```bash
-python3 -c 'import secrets; print("POSTGRES_PASSWORD=" + secrets.token_hex(12)); print("POSTGRES_APP_PASSWORD=" + secrets.token_hex(12)); print("SECRET_KEY=" + secrets.token_hex(32))'
+```powershell
+Copy-Item .env.example .env
+notepad .env
 ```
 
-Для локальной HTTP-демонстрации с тестовыми аккаунтами М12 установите в `.env`:
-`DEMO_MODE=true` и `COOKIE_SECURE=false`. Для рабочего контура с HTTPS оставьте `DEMO_MODE=false` и `COOKIE_SECURE=true`.
+Сгенерируйте пароли и секретный ключ в PowerShell:
 
-### 3. Сборка и запуск всех сервисов
+```powershell
+python -c "import secrets; print('POSTGRES_PASSWORD=' + secrets.token_hex(16)); print('POSTGRES_APP_PASSWORD=' + secrets.token_hex(16)); print('SECRET_KEY=' + secrets.token_hex(32))"
+```
 
-```bash
+Вставьте эти три строки в `.env` вместо пустых значений и обновите два параметра для локального запуска:
+
+```env
+DEMO_MODE=true
+COOKIE_SECURE=false
+```
+
+Сохраните файл и закройте Блокнот.
+
+> **Опционально (локальный ИИ):** если требуется проверка ИИ-функций, установите Ollama для Windows, запустите её и загрузите модель командой `ollama pull qwen2.5:1.5b`.
+
+#### Шаг 4. Соберите и запустите контейнеры
+
+Первый запуск займёт пару минут:
+
+```powershell
 docker compose up -d --build
 ```
 
-*(На Linux, если пользователь ещё не перезашёл после добавления в группу `docker`, используйте `sudo docker compose up -d --build`.)*
+Проверьте статус контейнеров:
 
-#### Запуск с TLS/HTTPS (рекомендуется для рабочего контура)
-
-Поместите сертификат и ключ в `./certs/server.crt` и `./certs/server.key`, затем запустите с TLS-оверлеем:
-
-```bash
-docker compose -f docker-compose.yml -f docker-compose.tls.yml up -d --build
-```
-
-### 4. Проверка готовности
-
-Дождитесь, пока `db` и `backend` перейдут в статус `healthy`:
-
-```bash
+```powershell
 docker compose ps
-curl http://localhost:3000/api/health
 ```
 
-Ожидаемый ответ:
+Контейнеры `db` и `backend` должны быть в статусе `healthy`, а `frontend` — `Up`.
 
-```json
-{"status":"ok","db":"ok"}
+#### Шаг 5. Откройте сайт
+
+Перейдите в браузере по адресу `http://localhost:3000`.
+
+### Повторный запуск Windows после перезагрузки ПК
+
+1. Откройте **Docker Desktop** через меню «Пуск» и дождитесь полной загрузки.
+2. В PowerShell выполните:
+
+```powershell
+cd "$env:USERPROFILE\Downloads\expertise-app-local"
+docker compose up -d
 ```
 
-### 5. Открытие в браузере
+3. Откройте `http://localhost:3000`.
 
-- **Веб-приложение:** `http://localhost:3000` (или `https://<домен>` при запуске с `docker-compose.tls.yml`)
+---
 
-### 6. Полезные команды управления
+## Запуск на Linux
+
+### Полная установка с нуля
+
+Скрипт пропускает уже установленные пакеты, настраивает Docker и Ollama, клонирует ветку `main`, генерирует `.env`, собирает фронтенд и поднимает контейнеры:
 
 ```bash
-# Посмотреть логи всех сервисов (или только backend)
-docker compose logs -f
-docker compose logs -f backend
+if command -v apt-get >/dev/null 2>&1; then
+  PKGS=""; for p in git curl python3 nodejs npm docker.io; do dpkg -s "$p" >/dev/null 2>&1 || PKGS="$PKGS $p"; done
+  docker compose version >/dev/null 2>&1 || PKGS="$PKGS docker-compose-v2"
+  [ -n "$PKGS" ] && sudo apt-get update && sudo apt-get install -y $PKGS
+elif command -v dnf >/dev/null 2>&1; then sudo dnf install -y git curl python3 nodejs npm docker docker-compose-plugin
+elif command -v pacman >/dev/null 2>&1; then sudo pacman -Syu --needed --noconfirm git curl python nodejs npm docker docker-compose
+elif command -v zypper >/dev/null 2>&1; then sudo zypper install -y git curl python3 nodejs npm docker docker-compose
+fi
+sudo systemctl enable --now docker 2>/dev/null || true
+command -v ollama >/dev/null 2>&1 || (curl -fsSL [https://ollama.com/install.sh](https://ollama.com/install.sh) | sh)
+pgrep -f "ollama serve" >/dev/null || OLLAMA_HOST=0.0.0.0 ollama serve >/tmp/ollama.log 2>&1 &
+sleep 2; ollama list 2>/dev/null | grep -q "qwen2.5:1.5b" || ollama pull qwen2.5:1.5b
+[ -d expertise-app ] || git clone -b main --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git)
+cd expertise-app && git checkout main
+[ -f .env ] || python3 -c 'import secrets; from pathlib import Path; s=Path(".env.example").read_text(); s=s.replace("POSTGRES_PASSWORD=","POSTGRES_PASSWORD="+secrets.token_hex(16)).replace("POSTGRES_APP_PASSWORD=","POSTGRES_APP_PASSWORD="+secrets.token_hex(16)).replace("SECRET_KEY=","SECRET_KEY="+secrets.token_hex(32)).replace("DEMO_MODE=false","DEMO_MODE=true").replace("COOKIE_SECURE=true","COOKIE_SECURE=false"); Path(".env").write_text(s)'
+(cd frontend && ([ -d node_modules ] || npm install --no-audit --no-fund) && npm run build)
+sudo docker compose up -d --build && sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
 
-# Остановить контейнеры (данные БД сохранятся)
+### Быстрый запуск Linux после перезагрузки
+
+```bash
+cd ~/expertise-app
+if command -v ollama >/dev/null 2>&1; then
+  pgrep -f "ollama serve" >/dev/null || OLLAMA_HOST=0.0.0.0 ollama serve >/tmp/ollama.log 2>&1 &
+fi
+docker compose up -d --build
+sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
+```
+
+---
+
+## Конфигурация окружения
+
+Все настройки задаются в файле `.env` на основе шаблона `.env.example` (файл `.env` не должен коммититься в репозиторий):
+
+| Переменная | Назначение | Локальный демо-запуск | Production |
+|---|---|---|---|
+| `POSTGRES_PASSWORD` | Пароль администратора PostgreSQL | Случайная hex-строка (32 символа) | Случайная hex-строка |
+| `POSTGRES_APP_PASSWORD` | Пароль прикладного пользователя БД | Случайная hex-строка (32 символа) | Случайная hex-строка |
+| `SECRET_KEY` | Ключ подписи сессий / токенов | Случайная hex-строка (64 символа) | Случайная hex-строка |
+| `DEMO_MODE` | Загрузка тестовых пользователей и демо-данных | `true` | `false` |
+| `COOKIE_SECURE` | Передача auth-cookie только по HTTPS | `false` *(для `http://localhost`)* | `true` *(обязательно при HTTPS)* |
+
+---
+
+## Тестовые учётные записи
+
+Доступны при `DEMO_MODE=true`. Общий пароль для всех аккаунтов: **`Sirius2026!`**
+
+| Роль в системе | ФИО пользователя | Логин (Email) |
+|---|---|---|
+| Председатель КВЭК | Денисенко Наталья Дмитриевна | `chair@sirius.ru` |
+| Секретарь КВЭК | Евсеева Елена Викторовна | `secretary@sirius.ru` |
+| Эксперт (Робототехника) | Ненашев Андрей Сергеевич | `expert_rob@sirius.ru` |
+| Эксперт (Биология) | Рябикова Татьяна Викторовна | `expert_ryabikova@sirius.ru` |
+| Эксперт (Отпуск / Больничный) | Сазонов Алексей Эдуардович | `expert_sazonov@sirius.ru` |
+| Эксперт (Конфликт интересов) | Карабельский Александр Владимирович | `expert_karabelskiy@sirius.ru` |
+| Автор (Обучающийся) | Соколов Иван Петрович | `author1@sirius.ru` |
+| Администратор ИБ | Синюхин Андрей Борисович | `admin@sirius.ru` |
+
+---
+
+## Тестирование и работа разработчика
+
+### Автотесты (14/14)
+
+Прогон полного набора сквозных автотестов безопасности и бизнес-логики внутри запущенного контейнера `backend`:
+
+```bash
+docker compose exec -T backend python -m pytest -v
+```
+
+### Основные команды управления контейнерами
+
+```bash
+# Статус всех сервисов
+docker compose ps
+
+# Пересборка и запуск после изменений в коде
+docker compose up -d --build
+
+# Просмотр логов backend (последние 60 строк)
+docker compose logs --tail 60 backend
+
+# Логи всех сервисов в реальном времени
+docker compose logs -f
+
+# Остановка контейнеров с сохранением данных в БД
 docker compose down
 
-# Полный сброс с пересозданием БД и повторной загрузкой тестовых данных
+# Полный сброс томов БД и разворачивание чистого демо-состояния
 docker compose down -v
 docker compose up -d --build
 ```
 
----
+### Локальная сборка фронтенда
 
-## Локальная установка без Docker (для разработки)
-
-### Backend (FastAPI)
-
-```bash
-cd backend
-python3 -m venv .venv
-
-# Linux / macOS:
-source .venv/bin/activate
-# Windows PowerShell:
-# .venv\Scripts\Activate.ps1
-
-pip install --upgrade pip
-pip install -r requirements.txt
-uvicorn app.main:app --reload --port 8000
-```
-
-- Без переменной `DATABASE_URL` бэкенд автоматически использует локальную SQLite-базу `backend/dev.db` и заполняет её тестовыми данными при первом старте.
-- **Примечание для Python 3.14:** для `psycopg-binary` может не существовать колеса версии `3.2.3`. Используйте Python **3.12** (как в Docker) либо для локального запуска с SQLite установите пакеты без `psycopg[binary]` или обновите его до `>=3.2.10`.
-
-### Frontend (React + Parcel)
-
-В отдельном терминале:
+Если требуется пересобрать фронтенд локально вне контейнера (требуется Node.js LTS):
 
 ```bash
 cd frontend
-npm install
-npm start
-```
-
-Приложение откроется на `http://localhost:3000` и будет обращаться к API по адресу `http://localhost:8000` (настраивается в `frontend/src/api/config.ts`).
-
----
-
-## Тестовые учетные записи (М12)
-
-Создаются автоматически при первом запуске, только если в `.env` задано `DEMO_MODE=true`. Общий пароль для демонстрационных аккаунтов: **`Sirius2026!`**
-
-Также можно зарегистрировать нового автора прямо на вкладке **«Регистрация автора»** на экране входа (обязательно полное ФИО).
-
-| Роль | Логин | ФИО | Примечание |
-|---|---|---|---|
-| Автор (обучающийся) | `author1@sirius.ru` | Соколов Иван Петрович | Маршрут А / Б, науч. рук. Петров П.П. |
-| Автор | `author2@sirius.ru` | Морозова Анна Сергеевна | Проверка изоляции заявок |
-| Секретарь КВЭК | `secretary@sirius.ru` | Евсеева Елена Викторовна | Прием, направление, маршрутизация, заключения, архив |
-| Председатель КВЭК | `chair@sirius.ru` | Денисенко Наталья Дмитриевна | Утверждение итогового заключения |
-| Эксперт (Маршрут А) | `expert_rob@sirius.ru` | Ненашев Анатолий Сергеевич | Конфликт интересов в заявке М20 |
-| Эксперт (Замещающий А) | `expert_ryabikova@sirius.ru` | Рябикова Татьяна Владимировна | Замещает Ненашева А.С. |
-| Эксперт (В отпуске) | `expert_vac@sirius.ru` | Сазонов Алексей Эдуардович | Статус `vacation` |
-| Эксперт (Замещающий А, Б) | `expert_karabelskiy@sirius.ru` | Карабельский Александр Владимирович | Замещает Сазонова А.Э. |
-| Эксперт (Маршрут Б) | `expert_koroleva@sirius.ru` | Королёва Анастасия Павловна | Основной состав Б |
-| Эксперт (Замещающий Б) | `expert_sinyukhin@sirius.ru` | Синюхин Андрей Борисович | Замещает Королёву А.П. |
-| Администратор | `admin@sirius.ru` | Администратор Системы | Без доступа к текстам материалов |
-
----
-
-## Переменные окружения
-
-Описываются в `.env` (шаблон — [.env.example](.env.example)):
-
-| Переменная | Назначение | Пример / по умолчанию |
-|---|---|---|
-| `POSTGRES_DB` | Имя базы данных PostgreSQL | `ekspertiza` |
-| `POSTGRES_USER` | Административный пользователь БД (миграции) | `ekspertiza` |
-| `POSTGRES_PASSWORD` | Пароль административного пользователя БД | задать свой |
-| `POSTGRES_APP_USER` | Прикладной пользователь БД с минимальными правами | `ekspertiza_app` |
-| `POSTGRES_APP_PASSWORD` | Пароль прикладного пользователя БД | задать свой |
-| `SECRET_KEY` | Секрет для подписи JWT-сессий (мин. 32 символа) | случайная hex-строка (64 символа) |
-| `DEMO_MODE` | Включение демо-аккаунтов М12 (`true` / `false`) | `false` |
-| `COOKIE_SECURE` | Флаг `Secure` для cookie (`true` для HTTPS, `false` для HTTP) | `true` |
-| `CORS_ORIGINS` | Разрешённые источники CORS (через запятую) | `http://localhost:3000,http://127.0.0.1:3000` |
-
-Дополнительно в `backend` поддерживаются `DATABASE_URL`, `DATABASE_MIGRATION_URL`, `UPLOAD_DIR`, `SEED_DATA_DIR`, `MAX_UPLOAD_MB` (по умолчанию `15`), `SESSION_TTL_HOURS` (по умолчанию `4`), `BOOTSTRAP_ADMIN_LOGIN` и `BOOTSTRAP_ADMIN_PASSWORD` (для создания первичного администратора при `DEMO_MODE=false`).
-
----
-
-## Структура проекта
-
-```text
-expertise-app/
-├── backend/
-│   ├── app/
-│   │   ├── api/            # auth.py, applications.py, admin.py
-│   │   ├── core/           # config.py, database.py, security.py, seed.py
-│   │   ├── models/         # SQLAlchemy-модели
-│   │   ├── services/       # routing.py, docs_gen.py, files.py
-│   │   └── main.py         # точка входа FastAPI
-│   ├── db/init-roles.sh    # инициализация роли БД с минимальными правами
-│   ├── tests/test_e2e.py   # 11 сквозных E2E и ИБ автотестов
-│   ├── Dockerfile
-│   └── requirements.txt
-├── frontend/
-│   ├── src/
-│   │   ├── api/            # config.ts, client.ts, applications.ts
-│   │   ├── assets/         # логотип Университета «Сириус»
-│   │   ├── components/     # ApplicationWizard, ApplicationDetailModal, ConfirmDialog, ExpertStatusesBar, ProtectedDocumentViewer, SiriusLogo, StatusBadge
-│   │   ├── pages/          # LoginPage, ProfilePage, ProtectedPreviewPage, Author/Secretary/Expert/Admin Dashboard
-│   │   ├── types/          # domain.ts
-│   │   ├── App.tsx
-│   │   └── App.css
-│   ├── nginx.conf          # reverse proxy /api -> backend:8000 (HTTP + CSP)
-│   ├── nginx.tls.conf      # reverse proxy с TLS 1.2/1.3 и HSTS
-│   ├── Dockerfile
-│   ├── package.json
-│   └── package-lock.json
-├── docs/
-│   ├── api-contract.md     # описание всех REST-эндпоинтов
-│   ├── test-cases/         # qa_checklist.md
-│   └── test-data/          # синтетические фикстуры М12 (JSON, DOCX, PDF)
-├── docker-compose.yml
-├── docker-compose.tls.yml
-├── .env.example
-└── README.md
-```
-
----
-
-## Информационная безопасность и 152-ФЗ
-
-- **Пароли, сессии и отзыв токенов:** хранение паролей в виде `PBKDF2-HMAC-SHA256` (260 000 итераций, уникальная соль); JWT-cookie `sirius_session` (`HttpOnly`, `SameSite=Lax`, `Secure`, TTL 4 часа) с серверным отзывом через `token_version` при выходе, смене пароля, блокировке или смене роли; проверка `X-CSRF-Token` (`Double Submit Cookie`) для всех изменяющих запросов.
-- **Разграничение прав (RBAC) и анти-конфликт:** серверная проверка ролей, владения и конечного автомата статусов; жёсткий запрет самоэкспертизы (автор, соавторы, редакторы); кворум учитывает только актуальный состав комиссии; администратор получает `403` при доступе к заявкам и файлам и защищён от самоблокировки/самоудаления. Скачивание исходных материалов экспертом заблокировано (`403`), доступен только защищённый просмотр с водяным знаком.
-- **Проверка файлов:** потоковое чтение с лимитом 15 МБ (`413` при превышении), белый список расширений (`.pdf`, `.docx`, `.doc`, `.txt`), проверка magic bytes, защита от zip-bomb в DOCX, лимит страниц/символов в PDF и хранение под UUID-именами.
-- **БД и аудит:** прикладной сервис работает под ролью PostgreSQL `ekspertiza_app` с правами `SELECT, INSERT` (без `UPDATE`/`DELETE`) на `audit_logs`; журнал действий сериализуется в транзакции с SHA-256 хеш-цепочкой (`prev_hash` → `entry_hash`) и белым списком полей `details`.
-- **Сеть и заголовки:** строгий `Content-Security-Policy` (`script-src 'self'`), `X-Content-Type-Options: nosniff`, `X-Frame-Options: SAMEORIGIN`, `Permissions-Policy`, `Cache-Control: no-store` на выгрузках и скачивании, дифференцированный rate limiting, защита CSV-экспорта от формульных инъекций, внутренняя сеть Docker для `backend` и готовый TLS-оверлей `docker-compose.tls.yml`.
-
----
-
-## Проверка и автотесты
-
-```bash
-# Сквозные E2E-тесты бэкенда внутри контейнера (11/11)
-docker compose exec -T backend python -m pytest -v
-
-# Проверка типов и production-сборка фронтенда
-cd frontend
-npm run typecheck
+npm install --no-audit --no-fund
 npm run build
-npm audit --omit=dev
+cd ..
 ```
 
-Подробное описание эндпоинтов: [docs/api-contract.md](docs/api-contract.md).
-Чек-лист QA: [docs/test-cases/qa_checklist.md](docs/test-cases/qa_checklist.md).
+---
+
+## Диагностика частых проблем
+
+* **Команда `docker info` выдаёт ошибку на Windows:** убедитесь, что Docker Desktop запущен и полностью инициализировался (зелёный индикатор Engine running), а в системе активирован WSL 2.
+* **Сайт на `http://localhost:3000` не открывается или падает с ошибкой:** проверьте статус через `docker compose ps` и посмотрите логи `docker compose logs --tail 60 backend`. Убедитесь, что порт `3000` не занят другим процессом.
+* **Не сохраняется авторизация на `http://localhost:3000`:** проверьте, что в `.env` установлено `COOKIE_SECURE=false` и после правки контейнеры перезапущены (`docker compose up -d`).
+* **После смены паролей в `.env` база не подключается:** PostgreSQL применяет `POSTGRES_PASSWORD` только при первой инициализации тома. Пересоздайте том командой `docker compose down -v && docker compose up -d --build`.
+* **Контейнер `backend` не видит локальную Ollama:** убедитесь, что Ollama запущена с биндингом на все интерфейсы (`OLLAMA_HOST=0.0.0.0`) и модель `qwen2.5:1.5b` загружена (`ollama list`).
