@@ -108,6 +108,11 @@ export function ApplicationWizard({
       );
       return;
     }
+    if (submitNow && isStudentWork && !supervisorName.trim()) {
+      setError('Укажите ФИО научного руководителя.');
+      setStep(1);
+      return;
+    }
     if (submitNow && !materialFile) {
       setError('Для отправки на проверку прикрепите файл материала (DOCX, PDF или TXT).');
       setStep(2);
@@ -165,6 +170,7 @@ export function ApplicationWizard({
         app = await createApplication({ ...data, submit: false });
       } else if (draft.current?.data !== serialized) {
         app = await updateApplication(app.id, data);
+        delete uploaded.current.author_ref_signed;
       }
       draft.current = { app, data: serialized };
 
@@ -413,6 +419,7 @@ export function ApplicationWizard({
               <input
                 type="checkbox"
                 checked={isStudentWork}
+                disabled={user.is_student}
                 onChange={(e) => setIsStudentWork(e.target.checked)}
               />
               Автор является обучающимся (добавить подпись научного руководителя в авторскую справку)

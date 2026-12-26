@@ -357,6 +357,10 @@ def _validate_submit_requirements(db: Session, app: Application) -> None:
             t
             for f in files
             if f.file_kind == "author_ref_signed"
+            and f.mime_type in (
+                "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
             and (t := _to_utc(f.created_at)) is not None
         ],
         default=None,
@@ -373,7 +377,7 @@ def _validate_submit_requirements(db: Session, app: Application) -> None:
         and (latest_content_at is None or signed_at_utc >= latest_content_at)
     )
     if app.is_student_work:
-        if not (has_valid_scan or (has_generated_ref and bool((app.supervisor_name or "").strip()))):
+        if not (app.supervisor_name or "").strip() or not (has_valid_scan or has_generated_ref):
             raise HTTPException(
                 status_code=400,
                 detail="Для обучающегося необходима актуальная подписанная авторская справка с указанием научного руководителя (переформируйте или загрузите скан после внесения изменений).",
@@ -621,14 +625,14 @@ def update_application(
     if payload.publication_date is not None:
         app.publication_date = payload.publication_date
     if payload.language is not None:
-        app.language = payload.language.strip().lower()
+        app.language = payload.language.strip().lower() or "ru"
     if payload.direction is not None:
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
     if payload.pages_count is not None:
         app.pages_count = max(1, payload.pages_count)
     if payload.is_student_work is not None:
-        app.is_student_work = payload.is_student_work
+        app.is_student_work = payload.is_student_work or current_user.is_student
     if payload.supervisor_name is not None:
         app.supervisor_name = payload.supervisor_name
 
@@ -665,9 +669,10 @@ async def upload_application_file(
 
     filename = file.filename or "document.docx"
     content = await read_upload_limited(file, settings.MAX_UPLOAD_BYTES)
-    _, mime_type = validate_upload(filename, content)
+    ext, mime_type = validate_upload(filename, content)
+    if file_kind == "author_ref_signed" and ext not in (".pdf", ".docx"):
+        raise HTTPException(status_code=400, detail="Прикрепите подписанную справку в PDF или DOCX.")
 
-    stored_name, sha256, size_bytes = save_file_bytes(filename, content)
     extracted_text = extract_text_from_bytes(filename, content)
     version = _next_file_version(db, app.id, file_kind)
 
@@ -684,6 +689,9 @@ async def upload_application_file(
     else:
         final_filename = filename
 
+    if len(final_filename) > 255:
+        raise HTTPException(status_code=400, detail="Сократите имя файла до 255 символов.")
+    stored_name, sha256, size_bytes = save_file_bytes(filename, content)
     now_utc = datetime.now(timezone.utc)
     record = ApplicationFile(
         application_id=app.id,

@@ -131,6 +131,8 @@ export function ApplicationDetailModal({
   const [editPubDate, setEditPubDate] = useState('');
   const [editPubPlace, setEditPubPlace] = useState('');
   const [editCoauthors, setEditCoauthors] = useState('');
+  const [editEditors, setEditEditors] = useState('');
+  const [editSupervisor, setEditSupervisor] = useState('');
 
   // Expert controls
   const [checkboxes, setCheckboxes] = useState<string[]>(['А', 'Б']);
@@ -156,6 +158,8 @@ export function ApplicationDetailModal({
       setEditPubDate(data.publication_date);
       setEditPubPlace(data.publication_place);
       setEditCoauthors(data.coauthors.join(', '));
+      setEditEditors(data.editors.join(', '));
+      setEditSupervisor(data.supervisor_name || '');
       setReviewDeadline(data.review_deadline || '');
       setSelectedExpertIds(data.commission.map((c) => c.expert_id));
       const myRev = data.reviews.find((r) => r.expert_id === user.id);
@@ -629,6 +633,16 @@ export function ApplicationDetailModal({
                     <label className="field-label">Соавторы (через запятую)</label>
                     <input className="input" value={editCoauthors} onChange={(e) => setEditCoauthors(e.target.value)} />
                   </div>
+                  <div className="field field--full">
+                    <label className="field-label">Редакторы (через запятую)</label>
+                    <input className="input" value={editEditors} onChange={(e) => setEditEditors(e.target.value)} />
+                  </div>
+                  {app.is_student_work && (
+                    <div className="field field--full">
+                      <label className="field-label">ФИО научного руководителя</label>
+                      <input className="input" value={editSupervisor} onChange={(e) => setEditSupervisor(e.target.value)} />
+                    </div>
+                  )}
                 </div>
                 <div className="panel__actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
                   <button
@@ -643,6 +657,8 @@ export function ApplicationDetailModal({
                             publication_date: editPubDate,
                             publication_place: editPubPlace,
                             coauthors: editCoauthors.split(',').map((s) => s.trim()).filter(Boolean),
+                            editors: editEditors.split(',').map((s) => s.trim()).filter(Boolean),
+                            supervisor_name: app.is_student_work ? editSupervisor.trim() : undefined,
                           }),
                         'Данные заявки сохранены.'
                       )
@@ -663,7 +679,7 @@ export function ApplicationDetailModal({
                   </select>
                   <input
                     type="file"
-                    accept=".docx,.pdf,.doc,.txt"
+                    accept={extraFileKind === 'author_ref_signed' ? '.pdf,.docx' : '.docx,.pdf,.doc,.txt'}
                     onChange={(e) => setExtraFile(e.target.files?.[0] || null)}
                   />
                   <button
