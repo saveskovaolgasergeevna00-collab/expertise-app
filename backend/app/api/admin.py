@@ -1,7 +1,6 @@
 import csv
 import io
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
@@ -9,7 +8,6 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     get_current_user,
@@ -18,6 +16,7 @@ from app.core.security import (
     require_roles,
     resolve_client_ip,
     sanitize_audit_details,
+    validate_password_strength,
     verify_audit_chain,
     verify_csrf,
 )
@@ -31,6 +30,8 @@ from app.models.models import (
     ExpertReview,
     User,
 )
+
+from app.services.routing import ACTIVE_WORKLOAD_STATUSES, can_substitute
 
 router = APIRouter(tags=["admin"])
 
@@ -155,8 +156,7 @@ def create_user(
     clean_login = payload.login.strip().lower()
     if not clean_login or not payload.full_name.strip():
         raise HTTPException(status_code=400, detail="Логин и ФИО обязательны.")
-    if len(payload.password) < 8:
-        raise HTTPException(status_code=400, detail="Пароль должен содержать не менее 8 символов.")
+    validate_password_strength(payload.password, clean_login)
     if db.scalar(select(User).where(User.login == clean_login)):
         raise HTTPException(status_code=409, detail="Пользователь с таким логином уже существует.")
 
@@ -226,14 +226,34 @@ def update_user(
         if payload.role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Недопустимая роль.")
         if user.role != payload.role:
+            assigned = db.scalar(
+                select(CommissionAssignment.id)
+                .join(Application, Application.id == CommissionAssignment.application_id)
+                .where(
+                    CommissionAssignment.expert_id == user_id,
+                    Application.status.in_(ACTIVE_WORKLOAD_STATUSES),
+                )
+                .limit(1)
+            )
+            if assigned:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Перед сменой роли замените эксперта в действующих комиссиях.",
+                )
             revoke_session = True
         user.role = payload.role
         if payload.role in ("expert", "chair"):
             prof = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user.id))
             if not prof:
                 db.add(ExpertProfile(user_id=user.id, routes="A,B", is_chair=(payload.role == "chair")))
-            elif payload.role == "chair":
-                prof.is_chair = True
+            else:
+                prof.is_chair = payload.role == "chair"
+                if revoke_session:
+                    prof.deputy_user_id = None
+        if revoke_session:
+            db.query(ExpertProfile).filter(ExpertProfile.deputy_user_id == user_id).update(
+                {"deputy_user_id": None}
+            )
     if payload.full_name is not None:
         user.full_name = payload.full_name.strip()
     if payload.position is not None:
@@ -249,8 +269,7 @@ def update_user(
     if payload.supervisor_name is not None:
         user.supervisor_name = payload.supervisor_name
     if payload.new_password is not None and payload.new_password.strip():
-        if len(payload.new_password) < 8:
-            raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
+        validate_password_strength(payload.new_password, user.login)
         user.password_hash = hash_password(payload.new_password)
         revoke_session = True
 
@@ -303,7 +322,10 @@ def delete_user(
     has_apps = db.scalar(select(Application.id).where(Application.author_id == user_id).limit(1))
     has_files = db.scalar(select(ApplicationFile.id).where(ApplicationFile.uploaded_by == user_id).limit(1))
     has_reviews = db.scalar(select(ExpertReview.id).where(ExpertReview.expert_id == user_id).limit(1))
-    if has_apps or has_files or has_reviews:
+    has_assignments = db.scalar(select(CommissionAssignment.id).where(
+        CommissionAssignment.expert_id == user_id
+    ).limit(1))
+    if has_apps or has_files or has_reviews or has_assignments:
         raise HTTPException(
             status_code=400,
             detail="Нельзя удалить учетную запись, связанную с заявками, файлами или экспертными заключениями. Используйте блокировку.",
@@ -313,7 +335,6 @@ def delete_user(
     db.query(CommissionAssignment).filter(CommissionAssignment.replaced_expert_id == user_id).update(
         {"replaced_expert_id": None}
     )
-    db.query(CommissionAssignment).filter(CommissionAssignment.expert_id == user_id).delete()
     db.query(ExpertProfile).filter(ExpertProfile.user_id == user_id).delete()
 
     deleted_role = user.role
@@ -383,17 +404,17 @@ def delete_admin_application(
     admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
-    if not app:
-        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    app = db.get(Application, app_id, with_for_update=True)
+    if not app or app.status == "archived":
+        raise HTTPException(status_code=404, detail="Заявка не найдена или уже перемещена в архив.")
 
-    stored_filenames = db.scalars(
-        select(ApplicationFile.stored_filename).where(ApplicationFile.application_id == app_id)
-    ).all()
+    if app.status not in ("draft", "withdrawn", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="Заявка в работе. Передать её в архив можно после завершения.")
     old_status = app.status
     reg_num = app.reg_number
 
-    db.delete(app)
+    app.status = "archived"
+    app.secretary_comment = "Помечено на удаление администратором (сохранено в архиве)"
     ip = resolve_client_ip(request)
     log_audit(
         db,
@@ -410,12 +431,6 @@ def delete_admin_application(
     )
     db.commit()
 
-    for stored_name in stored_filenames:
-        try:
-            (settings.UPLOAD_DIR / Path(stored_name).name).unlink(missing_ok=True)
-        except OSError:
-            pass
-
     return {"status": "deleted", "id": app_id}
 
 
@@ -426,15 +441,15 @@ def list_experts(
 ):
     profiles = db.scalars(
         select(ExpertProfile)
+        .where(ExpertProfile.user.has(User.role.in_(("expert", "chair"))))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
         .order_by(ExpertProfile.is_chair.desc(), ExpertProfile.id.asc())
     ).all()
 
-    active_statuses = {"in_review", "extra_review", "reviews_collected", "on_signing"}
     workload_rows = db.execute(
         select(CommissionAssignment.expert_id, func.count(CommissionAssignment.id))
         .join(Application, Application.id == CommissionAssignment.application_id)
-        .where(Application.status.in_(active_statuses))
+        .where(Application.status.in_(ACTIVE_WORKLOAD_STATUSES))
         .group_by(CommissionAssignment.expert_id)
     ).all()
     workload_map = {row[0]: row[1] for row in workload_rows}
@@ -448,7 +463,7 @@ def list_experts(
             "department": p.user.department,
             "is_active": p.user.is_active,
             "routes": p.routes,
-            "is_chair": p.is_chair,
+            "is_chair": p.user.role == "chair",
             "is_primary": p.is_primary,
             "status": p.status,
             "deputy_user_id": p.deputy_user_id,
@@ -467,19 +482,32 @@ def update_expert_profile(
     admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    profile = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == user_id))
-    if not profile:
+    profile = db.scalar(
+        select(ExpertProfile).where(ExpertProfile.user_id == user_id).with_for_update()
+    )
+    if not profile or profile.user.role not in ("expert", "chair"):
         raise HTTPException(status_code=404, detail="Профиль эксперта не найден.")
+    previous_status = profile.status
+    previous_deputy = profile.deputy_user_id
     if payload.status is not None:
         if payload.status not in VALID_EXPERT_STATUSES:
             raise HTTPException(status_code=400, detail="Недопустимый статус эксперта.")
         profile.status = payload.status
     if payload.routes is not None:
+        if payload.routes not in ("A", "B", "A,B"):
+            raise HTTPException(status_code=400, detail="Укажите маршрут А, Б или оба маршрута.")
         profile.routes = payload.routes
-    if payload.deputy_user_id is not None:
+    if "deputy_user_id" in payload.model_fields_set:
         profile.deputy_user_id = payload.deputy_user_id or None
-    if payload.is_chair is not None:
-        profile.is_chair = payload.is_chair
+    if profile.deputy_user_id and (profile.deputy_user_id != previous_deputy or payload.routes is not None):
+        deputy = db.scalar(select(ExpertProfile).where(ExpertProfile.user_id == profile.deputy_user_id))
+        if not deputy or not can_substitute(profile, deputy):
+            raise HTTPException(
+                status_code=400,
+                detail="Выберите другого доступного эксперта с той же ролью и общим маршрутом.",
+            )
+    if payload.is_chair is not None and payload.is_chair != (profile.user.role == "chair"):
+        raise HTTPException(status_code=400, detail="Измените роль председателя в разделе пользователей.")
     if payload.is_primary is not None:
         profile.is_primary = payload.is_primary
 
@@ -490,11 +518,36 @@ def update_expert_profile(
         "ADMIN_UPDATE_EXPERT",
         "expert_profile",
         user_id,
-        {"status": profile.status, "route": profile.routes},
+        {
+            "previous_status": previous_status,
+            "status": profile.status,
+            "route": profile.routes,
+            "previous_deputy_user_id": previous_deputy or 0,
+            "deputy_user_id": profile.deputy_user_id or 0,
+        },
         ip,
     )
     db.commit()
     return {"status": "ok", "expert_status": profile.status}
+
+
+def _validate_directory_item(item: DirectoryItem) -> None:
+    if not item.name or not item.code or not item.category:
+        raise HTTPException(status_code=400, detail="Заполните категорию, код и название.")
+    try:
+        meta = json.loads(item.meta_json)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Некорректные настройки справочника.") from exc
+    if not isinstance(meta, dict):
+        raise HTTPException(status_code=400, detail="Некорректные настройки справочника.")
+    if item.category == "commission_config" and item.code == "MIN_MEMBERS":
+        value = meta.get("value")
+        if type(value) is not int or value < 3:
+            raise HTTPException(status_code=400, detail="Укажите целое число участников комиссии, не меньше трёх.")
+    if item.category == "doc_template" and "heading" in meta:
+        heading = meta["heading"]
+        if not isinstance(heading, str) or not heading.strip() or len(heading) > 120:
+            raise HTTPException(status_code=400, detail="Укажите заголовок документа длиной до 120 символов.")
 
 
 @router.post("/admin/directories", dependencies=[Depends(verify_csrf)])
@@ -510,6 +563,11 @@ def create_directory_item(
         name=payload.name.strip(),
         meta_json=payload.meta_json,
     )
+    _validate_directory_item(item)
+    if db.scalar(select(DirectoryItem.id).where(
+        DirectoryItem.category == item.category, DirectoryItem.code == item.code
+    )):
+        raise HTTPException(status_code=409, detail="Этот код уже есть в справочнике. Измените существующую запись.")
     db.add(item)
     db.flush()
     ip = resolve_client_ip(request)
@@ -543,6 +601,7 @@ def update_directory_item(
         item.meta_json = payload.meta_json
     if payload.is_active is not None:
         item.is_active = payload.is_active
+    _validate_directory_item(item)
 
     ip = resolve_client_ip(request)
     log_audit(
@@ -569,7 +628,7 @@ def delete_directory_item(
     if not item:
         raise HTTPException(status_code=404, detail="Запись справочника не найдена.")
     code = item.code
-    db.delete(item)
+    item.is_active = False
     ip = resolve_client_ip(request)
     log_audit(db, admin_user, "ADMIN_DELETE_DIRECTORY", "directory", item_id, {"code": code}, ip)
     db.commit()

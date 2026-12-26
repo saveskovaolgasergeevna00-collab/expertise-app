@@ -90,7 +90,7 @@ export function SecretaryDashboard({ user }: { user: UserInfo }) {
           </p>
         </div>
         <a href={getRegistryExportUrl()} className="btn btn--primary">
-          Экспорт реестра (CSV)
+          Реестр разрешённых публикаций (CSV)
         </a>
       </div>
 

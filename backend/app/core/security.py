@@ -29,6 +29,9 @@ _AUDIT_LOCK = threading.Lock()
 
 SAFE_AUDIT_DETAIL_KEYS = {
     "status",
+    "previous_status",
+    "deputy_user_id",
+    "previous_deputy_user_id",
     "route",
     "file_kind",
     "version",
@@ -286,16 +289,88 @@ def _classify_request(method: str, path: str) -> str:
 
 def resolve_client_ip(request: Request) -> str:
     peer_ip = request.client.host if request.client else "unknown"
+    is_trusted_proxy = False
     try:
         addr = ipaddress.ip_address(peer_ip)
-        is_trusted_proxy = addr.is_private or addr.is_loopback
+        for cidr in settings.TRUSTED_PROXIES:
+            try:
+                if addr in ipaddress.ip_network(cidr, strict=False):
+                    is_trusted_proxy = True
+                    break
+            except ValueError:
+                continue
     except ValueError:
         is_trusted_proxy = False
     if is_trusted_proxy:
-        forwarded = request.headers.get("X-Real-IP")
+        forwarded = (request.headers.get("X-Real-IP") or "").strip()
         if forwarded:
-            return forwarded.strip()[:64]
+            try:
+                return str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                return peer_ip
     return peer_ip
+
+
+COMMON_PASSWORDS = {
+    "12345678",
+    "123456789",
+    "1234567890",
+    "password",
+    "password123",
+    "qwerty123",
+    "qwertyui",
+    "qwertyuiop",
+    "admin123",
+    "administrator",
+    "sirius123",
+    "sirius2025",
+    "sirius2026",
+    "letmein1",
+    "welcome1",
+    "11111111",
+    "00000000",
+    "passw0rd",
+    "test1234",
+    "user1234",
+    "1q2w3e4r",
+    "1qaz2wsx",
+    "zaq12wsx",
+    "asdfghjk",
+    "changeme",
+    "default1",
+    "secret12",
+    "expert123",
+    "author123",
+    "aaaaaaaa",
+    "87654321",
+    "12341234",
+}
+
+
+def validate_password_strength(password: str, login: str = "") -> None:
+    if len(password) < 8:
+        raise HTTPException(
+            status_code=400, detail="Пароль должен содержать не менее 8 символов."
+        )
+    lowered = password.strip().lower()
+    if lowered in COMMON_PASSWORDS:
+        raise HTTPException(
+            status_code=400,
+            detail="Этот пароль слишком распространён. Выберите более надёжную комбинацию.",
+        )
+    if len(set(password)) < 3:
+        raise HTTPException(
+            status_code=400,
+            detail="Пароль слишком однообразный. Используйте разные символы.",
+        )
+    clean_login = login.strip().lower()
+    if clean_login and (
+        lowered == clean_login or lowered == clean_login.split("@")[0]
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="Пароль не должен совпадать с логином.",
+        )
 
 
 class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
@@ -342,4 +417,8 @@ class SecurityAndRateLimitMiddleware(BaseHTTPMiddleware):
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if request.url.path.startswith(("/applications", "/admin", "/auth")):
+            if "cache-control" not in {k.lower() for k in response.headers.keys()}:
+                response.headers["Cache-Control"] = "no-store"
+                response.headers.setdefault("Pragma", "no-cache")
         return response

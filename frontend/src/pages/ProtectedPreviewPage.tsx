@@ -32,7 +32,7 @@ export function ProtectedPreviewPage({
         const isExpertManuscript =
           (user.role === 'expert' || user.role === 'chair') &&
           (res.file_kind === 'material' || res.file_kind === 'abstract_ru');
-        const isProtected = Boolean(res.protected || isExpertManuscript);
+        const isProtected = res.protected ?? isExpertManuscript;
         setData({
           filename: res.original_filename,
           extracted_text: res.extracted_text,

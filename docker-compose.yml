@@ -1,6 +1,9 @@
 services:
   db:
     image: postgres:16-alpine
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 192m
     restart: unless-stopped
     environment:
       POSTGRES_DB: ${POSTGRES_DB:-ekspertiza}
@@ -44,9 +47,17 @@ services:
       - ./docs/test-data:/app/seed_data:ro
 
   backend:
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     build:
       context: ./backend
       dockerfile: Dockerfile
+    mem_limit: 256m
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     restart: unless-stopped
     depends_on:
       db:
@@ -61,6 +72,8 @@ services:
       SEED_DATA_DIR: /app/seed_data
       DEMO_MODE: ${DEMO_MODE:-false}
       COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      AI_BASE_URL: ${AI_BASE_URL:-http://host.docker.internal:11434}
+      AI_MODEL: ${AI_MODEL:-qwen2.5:1.5b}
     volumes:
       - backend_uploads:/app/uploads
       - ./docs/test-data:/app/seed_data:ro
@@ -71,9 +84,12 @@ services:
       retries: 10
 
   frontend:
+    security_opt:
+      - no-new-privileges:true
     build:
       context: ./frontend
       dockerfile: Dockerfile
+    mem_limit: 64m
     restart: unless-stopped
     depends_on:
       backend:

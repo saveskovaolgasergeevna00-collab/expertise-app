@@ -57,5 +57,12 @@ class Settings:
             os.getenv("COOKIE_SECURE", "true").lower() == "true"
         )
 
+        raw_proxies = os.getenv(
+            "TRUSTED_PROXIES", "127.0.0.1/32,::1/128,172.16.0.0/12"
+        )
+        self.TRUSTED_PROXIES: list[str] = [
+            cidr.strip() for cidr in raw_proxies.split(",") if cidr.strip()
+        ]
+
 
 settings = Settings()

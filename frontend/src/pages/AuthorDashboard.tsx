@@ -109,7 +109,10 @@ export function AuthorDashboard({
         <button
           type="button"
           className="btn btn--primary"
-          onClick={() => setShowWizard((v) => !v)}
+          onClick={() => {
+            if (showWizard) void loadData();
+            setShowWizard(!showWizard);
+          }}
         >
           {showWizard ? '← К списку заявок' : '+ Подать заявку'}
         </button>
@@ -120,7 +123,10 @@ export function AuthorDashboard({
           user={user}
           directions={directions}
           materialTypes={materialTypes}
-          onCancel={() => setShowWizard(false)}
+          onCancel={() => {
+            setShowWizard(false);
+            void loadData();
+          }}
           onCreated={() => {
             setShowWizard(false);
             void loadData();

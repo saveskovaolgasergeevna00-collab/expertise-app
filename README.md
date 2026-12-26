@@ -1,4 +1,4 @@
-# «Экспертиза-Сириус»
+# «Экспертиза-Сириус» (ветка `dev`)
 
 Веб-система автоматизации внутреннего экспертного контроля материалов к открытому опубликованию для КВЭК АНОО ВО «Университет «Сириус».
 
@@ -71,7 +71,7 @@ docker info
 
 ```powershell
 cd "$env:USERPROFILE\Downloads"
-git clone --branch main --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git) expertise-app-local
+git clone --branch dev --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git) expertise-app-local
 cd expertise-app-local
 ```
 
@@ -139,7 +139,7 @@ docker compose up -d
 
 ### Полная установка с нуля
 
-Скрипт пропускает уже установленные пакеты, настраивает Docker и Ollama, клонирует ветку `main`, генерирует `.env`, собирает фронтенд и поднимает контейнеры:
+Скрипт пропускает уже установленные пакеты, настраивает Docker и Ollama, клонирует ветку `dev`, генерирует `.env`, собирает фронтенд и поднимает контейнеры:
 
 ```bash
 if command -v apt-get >/dev/null 2>&1; then
@@ -154,8 +154,8 @@ sudo systemctl enable --now docker 2>/dev/null || true
 command -v ollama >/dev/null 2>&1 || (curl -fsSL [https://ollama.com/install.sh](https://ollama.com/install.sh) | sh)
 pgrep -f "ollama serve" >/dev/null || OLLAMA_HOST=0.0.0.0 ollama serve >/tmp/ollama.log 2>&1 &
 sleep 2; ollama list 2>/dev/null | grep -q "qwen2.5:1.5b" || ollama pull qwen2.5:1.5b
-[ -d expertise-app ] || git clone -b main --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git)
-cd expertise-app && git checkout main
+[ -d expertise-app ] || git clone -b dev --single-branch [https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git](https://github.com/saveskovaolgasergeevna00-collab/expertise-app.git)
+cd expertise-app && git checkout dev
 [ -f .env ] || python3 -c 'import secrets; from pathlib import Path; s=Path(".env.example").read_text(); s=s.replace("POSTGRES_PASSWORD=","POSTGRES_PASSWORD="+secrets.token_hex(16)).replace("POSTGRES_APP_PASSWORD=","POSTGRES_APP_PASSWORD="+secrets.token_hex(16)).replace("SECRET_KEY=","SECRET_KEY="+secrets.token_hex(32)).replace("DEMO_MODE=false","DEMO_MODE=true").replace("COOKIE_SECURE=true","COOKIE_SECURE=false"); Path(".env").write_text(s)'
 (cd frontend && ([ -d node_modules ] || npm install --no-audit --no-fund) && npm run build)
 sudo docker compose up -d --build && sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &

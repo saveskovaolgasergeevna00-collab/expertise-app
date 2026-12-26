@@ -1,43 +1,13 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   createApplication,
+  fetchPublicationDeadline,
   generateAuthorRef,
   submitApplication,
+  updateApplication,
   uploadApplicationFile,
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
-import { ConfirmDialog } from './ConfirmDialog';
-
-const RU_HOLIDAYS = new Set([
-  '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05',
-  '2026-01-06', '2026-01-07', '2026-01-08', '2026-02-23', '2026-03-08',
-  '2026-03-09', '2026-05-01', '2026-05-09', '2026-05-11', '2026-06-12',
-  '2026-11-04', '2026-12-31',
-  '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05',
-  '2027-01-06', '2027-01-07', '2027-01-08', '2027-02-23', '2027-03-08',
-  '2027-05-01', '2027-05-03', '2027-05-09', '2027-05-10', '2027-06-12',
-  '2027-06-14', '2027-11-04',
-]);
-
-function countWorkingDays(targetIso: string): number {
-  if (!targetIso) return 0;
-  const target = new Date(targetIso + 'T00:00:00');
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (target <= today) return 0;
-  let count = 0;
-  const cur = new Date(today);
-  cur.setDate(cur.getDate() + 1);
-  while (cur <= target) {
-    const day = cur.getDay();
-    const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-    if (day !== 0 && day !== 6 && !RU_HOLIDAYS.has(iso)) {
-      count++;
-    }
-    cur.setDate(cur.getDate() + 1);
-  }
-  return count;
-}
 
 export function ApplicationWizard({
   user,
@@ -73,33 +43,29 @@ export function ApplicationWizard({
   const [materialFile, setMaterialFile] = useState<File | null>(null);
   const [abstractFile, setAbstractFile] = useState<File | null>(null);
   const [signedRefFile, setSignedRefFile] = useState<File | null>(null);
-  const [useMeaningfulNames, setUseMeaningfulNames] = useState(true);
-  const [materialDisplayName, setMaterialDisplayName] = useState('');
-  const [abstractDisplayName, setAbstractDisplayName] = useState('');
-
-  const buildSuggestedName = (file: File, kindLabel: string): string => {
-    const dotIdx = file.name.lastIndexOf('.');
-    const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : '.docx';
-    const surname = (user.full_name.trim().split(/\s+/)[0] || 'Автор').replace(/[^0-9A-Za-zА-Яа-яЁё-]+/g, '_');
-    const shortTitle = title
-      .trim()
-      .split(/\s+/)
-      .slice(0, 3)
-      .join('_')
-      .replace(/[^0-9A-Za-zА-Яа-яЁё_-]+/g, '_')
-      .slice(0, 36);
-    return [kindLabel, surname, shortTitle || null].filter(Boolean).join('_') + `_v1${ext}`;
-  };
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [confirmOpen, setConfirmOpen] = useState(false);
 
-  const workingDays = useMemo(
-    () => countWorkingDays(publicationDate),
-    [publicationDate]
-  );
-  const dateTooSoon = Boolean(publicationDate) && workingDays < 15;
+  const draft = useRef<{ app: ApplicationDetail; data: string } | null>(null);
+  const uploaded = useRef<Record<string, File>>({});
+  const [deadline, setDeadline] = useState<Awaited<ReturnType<typeof fetchPublicationDeadline>> | null>(null);
+  const [deadlineError, setDeadlineError] = useState(false);
+  const workingDays = deadline?.working_days_left;
+  const dateTooSoon = deadline?.allowed === false;
+
+  useEffect(() => {
+    setDeadline(null);
+    setDeadlineError(false);
+    if (!publicationDate) return;
+    const controller = new AbortController();
+    fetchPublicationDeadline(publicationDate, controller.signal)
+      .then(setDeadline)
+      .catch(() => {
+        if (!controller.signal.aborted) setDeadlineError(true);
+      });
+    return () => controller.abort();
+  }, [publicationDate]);
 
   const parseNames = (raw: string): string[] =>
     raw
@@ -142,6 +108,11 @@ export function ApplicationWizard({
       );
       return;
     }
+    if (submitNow && isStudentWork && !supervisorName.trim()) {
+      setError('Укажите ФИО научного руководителя.');
+      setStep(1);
+      return;
+    }
     if (submitNow && !materialFile) {
       setError('Для отправки на проверку прикрепите файл материала (DOCX, PDF или TXT).');
       setStep(2);
@@ -158,11 +129,30 @@ export function ApplicationWizard({
       return;
     }
 
+    const files = [
+      { kind: 'material', file: materialFile },
+      { kind: 'abstract_ru', file: language !== 'ru' ? abstractFile : null },
+      { kind: 'author_ref_signed', file: signedRefFile },
+    ];
+    for (const { file } of files) {
+      if (!file) continue;
+      if (!file.size) {
+        setError('Файл «' + file.name + '» пуст.');
+        setStep(2);
+        return;
+      }
+      if (deadline && file.size > deadline.max_upload_bytes) {
+        setError('Размер файла «' + file.name + '» превышает ' + (deadline.max_upload_bytes / 1048576) + ' МБ.');
+        setStep(2);
+        return;
+      }
+    }
+
     setBusy(true);
     try {
-      let app = await createApplication({
+      const data = {
         title: title.trim(),
-        title_ru: titleRu.trim() || undefined,
+        title_ru: language === 'ru' ? '' : titleRu.trim(),
         material_type: materialType,
         coauthors: parseNames(coauthorsText),
         editors: parseNames(editorsText),
@@ -173,36 +163,39 @@ export function ApplicationWizard({
         pages_count: Number(pagesCount) || 1,
         is_student_work: isStudentWork,
         supervisor_name: supervisorName.trim() || undefined,
-        submit: false,
-      });
+      };
+      const serialized = JSON.stringify(data);
+      let app = draft.current?.app;
+      if (!app) {
+        app = await createApplication({ ...data, submit: false });
+      } else if (draft.current?.data !== serialized) {
+        app = await updateApplication(app.id, data);
+        delete uploaded.current.author_ref_signed;
+      }
+      draft.current = { app, data: serialized };
 
-      if (materialFile) {
-        await uploadApplicationFile(app.id, 'material', materialFile, {
-          displayName: useMeaningfulNames ? materialDisplayName : undefined,
-          autoRename: useMeaningfulNames && !materialDisplayName.trim(),
-        });
+      for (const { kind, file } of files) {
+        if (file && uploaded.current[kind] !== file) {
+          await uploadApplicationFile(app.id, kind, file);
+          uploaded.current[kind] = file;
+          if (kind !== 'author_ref_signed') {
+            delete uploaded.current.author_ref_signed;
+            app = { ...app, author_ref_signed_at: null };
+          }
+        }
       }
-      if (abstractFile) {
-        await uploadApplicationFile(app.id, 'abstract_ru', abstractFile, {
-          displayName: useMeaningfulNames ? abstractDisplayName : undefined,
-          autoRename: useMeaningfulNames && !abstractDisplayName.trim(),
-        });
-      }
-      if (signedRefFile) {
-        await uploadApplicationFile(app.id, 'author_ref_signed', signedRefFile, {
-          autoRename: useMeaningfulNames,
-        });
-      }
-      if (signAuthorRef) {
+      if (signAuthorRef && !app.author_ref_signed_at) {
         app = await generateAuthorRef(app.id);
       }
+      draft.current = { app, data: serialized };
       if (submitNow) {
         app = await submitApplication(app.id);
       }
 
       onCreated(app);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка при сохранении заявки');
+      const message = err instanceof Error ? err.message : 'Ошибка при сохранении заявки';
+      setError(draft.current ? message + ' Черновик сохранён. Повторная попытка обновит его.' : message);
     } finally {
       setBusy(false);
     }
@@ -210,10 +203,11 @@ export function ApplicationWizard({
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (step < 3) {
       goNext();
     } else {
-      setConfirmOpen(true);
+      void handleSave(true);
     }
   };
 
@@ -227,7 +221,7 @@ export function ApplicationWizard({
           </p>
         </div>
         {onCancel && (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={onCancel}>
             Вернуться к списку
           </button>
         )}
@@ -264,7 +258,7 @@ export function ApplicationWizard({
         <div className="form-grid">
           <div className="field field--full">
             <label className="field-label" htmlFor="w-title">
-              Название материала <span className="required-star">*</span>
+              Название материала *
             </label>
             <input
               id="w-title"
@@ -329,7 +323,7 @@ export function ApplicationWizard({
 
           <div className="field">
             <label className="field-label" htmlFor="w-date">
-              Планируемая дата публикации <span className="required-star">*</span> (не менее 15 рабочих дней)
+              Планируемая дата публикации * (не менее 15 рабочих дней)
             </label>
             <input
               id="w-date"
@@ -338,7 +332,10 @@ export function ApplicationWizard({
               value={publicationDate}
               onChange={(e) => setPublicationDate(e.target.value)}
             />
-            {publicationDate && (
+            {publicationDate && deadlineError && (
+              <span className="field-error">Срок будет проверен при отправке заявки.</span>
+            )}
+            {publicationDate && deadline && (
               <span className={dateTooSoon ? 'field-error' : 'muted-sm'}>
                 {dateTooSoon
                   ? `Осталось ${workingDays} раб. дн. (требуется >= 15 раб. дн.) — отправка будет заблокирована.`
@@ -422,6 +419,7 @@ export function ApplicationWizard({
               <input
                 type="checkbox"
                 checked={isStudentWork}
+                disabled={user.is_student}
                 onChange={(e) => setIsStudentWork(e.target.checked)}
               />
               Автор является обучающимся (добавить подпись научного руководителя в авторскую справку)
@@ -447,73 +445,42 @@ export function ApplicationWizard({
 
       {step === 2 && (
         <div className="form-grid">
-          <div className="field field--full checkbox-row">
-            <label className="checkbox-label">
-              <input
-                type="checkbox"
-                checked={useMeaningfulNames}
-                onChange={(e) => setUseMeaningfulNames(e.target.checked)}
-              />
-              Автоматически присваивать осмысленные имена файлам (по типу, фамилии автора и названию)
-            </label>
-          </div>
-
           <div className="field field--full">
             <label className="field-label" htmlFor="w-file-mat">
-              Файл материала к открытому опубликованию (DOCX, PDF, TXT) <span className="required-star">*</span>
+              Файл материала к открытому опубликованию (DOCX, PDF, TXT) *
             </label>
             <input
               id="w-file-mat"
               type="file"
               className="input"
               accept=".docx,.pdf,.doc,.txt"
-              onChange={(e) => {
-                const f = e.target.files?.[0] || null;
-                setMaterialFile(f);
-                setMaterialDisplayName(f ? buildSuggestedName(f, 'Материал') : '');
-              }}
+              onChange={(e) => setMaterialFile(e.target.files?.[0] || null)}
             />
-            {materialFile && useMeaningfulNames && (
-              <input
-                className="input"
-                aria-label="Итоговое имя файла материала"
-                value={materialDisplayName}
-                onChange={(e) => setMaterialDisplayName(e.target.value)}
-                placeholder="Осмысленное имя файла"
-              />
-            )}
-            {materialFile && !useMeaningfulNames && (
-              <span className="muted-sm">Будет сохранено исходное имя: {materialFile.name}</span>
+            {materialFile && (
+              <span className="muted-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                Выбран файл: {materialFile.name}
+                <button type="button" onClick={() => setMaterialFile(null)} style={{ background: 'none', border: 'none', color: '#dc2626', fontWeight: 800, cursor: 'pointer', fontSize: 15 }} title="Убрать файл">✕</button>
+              </span>
             )}
           </div>
 
           {language !== 'ru' && (
             <div className="field field--full">
               <label className="field-label" htmlFor="w-file-abs">
-                Реферат / тезисы на русском языке (обязательно для иностранного языка) <span className="required-star">*</span>
+                Реферат / тезисы на русском языке (обязательно для иностранного языка) *
               </label>
               <input
                 id="w-file-abs"
                 type="file"
                 className="input"
                 accept=".docx,.pdf,.doc,.txt"
-                onChange={(e) => {
-                  const f = e.target.files?.[0] || null;
-                  setAbstractFile(f);
-                  setAbstractDisplayName(f ? buildSuggestedName(f, 'Реферат_RU') : '');
-                }}
+                onChange={(e) => setAbstractFile(e.target.files?.[0] || null)}
               />
-              {abstractFile && useMeaningfulNames && (
-                <input
-                  className="input"
-                  aria-label="Итоговое имя файла реферата"
-                  value={abstractDisplayName}
-                  onChange={(e) => setAbstractDisplayName(e.target.value)}
-                  placeholder="Осмысленное имя файла реферата"
-                />
-              )}
-              {abstractFile && !useMeaningfulNames && (
-                <span className="muted-sm">Будет сохранено исходное имя: {abstractFile.name}</span>
+              {abstractFile && (
+                <span className="muted-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 8, marginTop: 4 }}>
+                  Выбран файл: {abstractFile.name}
+                  <button type="button" onClick={() => setAbstractFile(null)} style={{ background: 'none', border: 'none', color: '#dc2626', fontWeight: 800, cursor: 'pointer', fontSize: 15 }} title="Убрать файл">✕</button>
+                </span>
               )}
             </div>
           )}
@@ -545,6 +512,26 @@ export function ApplicationWizard({
         </div>
       )}
 
+
+          <div className="field field--full" style={{ background: '#f0f9ff', border: '1px solid #bae6fd', borderRadius: 10, padding: 12, fontSize: 12.5 }}>
+            <strong>Памятка по Инструкции КВЭК (сноска *):</strong>
+            <ul style={{ margin: '6px 0 8px 18px', padding: 0, lineHeight: 1.45 }}>
+              <li>Контактный адрес электронной почты работника Университета указывается в домене <b>@sirius.ru</b>.</li>
+              <li>В реферате указывается перевод наименования и ФИО с инициалами всех авторов.</li>
+              <li>Обязательная строка аффилиации в материалах:</li>
+            </ul>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <button type="button" className="btn btn--secondary btn--sm" style={{ textAlign: 'left', whiteSpace: 'normal' }}
+                onClick={() => { void navigator.clipboard?.writeText('Автономная некоммерческая образовательная организация высшего образования «Научно-технологический университет «Сириус» (АНОО ВО «Университет «Сириус»»), Российская Федерация, Краснодарский край, федеральная территория «Сириус»'); alert('Русская строка аффилиации скопирована!'); }}>
+                📋 Скопировать (RU): АНОО ВО «Университет «Сириус»», Российская Федерация, Краснодарский край, федеральная территория «Сириус»
+              </button>
+              <button type="button" className="btn btn--secondary btn--sm" style={{ textAlign: 'left', whiteSpace: 'normal' }}
+                onClick={() => { void navigator.clipboard?.writeText('Sirius University of Science and Technology, Sirius Federal Territory, Russia'); alert('Английская строка аффилиации скопирована!'); }}>
+                📋 Скопировать (EN): Sirius University of Science and Technology, Sirius Federal Territory, Russia
+              </button>
+            </div>
+          </div>
+
       {step === 3 && (
         <div className="wizard-summary">
           <div className="detail-meta">
@@ -553,7 +540,7 @@ export function ApplicationWizard({
             <div><span className="muted-sm">Направление:</span> {direction}</div>
             <div><span className="muted-sm">Место публикации:</span> {publicationPlace || '—'}</div>
             <div>
-              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} ({workingDays} р.д.)
+              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} {deadline && '(' + workingDays + ' р.д.)'}
             </div>
             <div><span className="muted-sm">Язык / Объем:</span> {language.toUpperCase()} / {pagesCount} л.</div>
             <div><span className="muted-sm">Авторы:</span> {coauthorsText || '—'}</div>
@@ -601,26 +588,11 @@ export function ApplicationWizard({
             Далее →
           </button>
         ) : (
-          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon}>
+          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon || (!deadline && !deadlineError)}>
             {busy ? 'Отправка…' : 'Подписать и отправить на проверку'}
           </button>
         )}
       </div>
-
-      <ConfirmDialog
-        open={confirmOpen}
-        title="Отправить заявку на проверку?"
-        message="Материалы и подписанная авторская справка будут направлены секретарю КВЭК."
-        confirmLabel="Подписать и отправить"
-        busy={busy}
-        onCancel={() => {
-          if (!busy) setConfirmOpen(false);
-        }}
-        onConfirm={() => {
-          setConfirmOpen(false);
-          void handleSave(true);
-        }}
-      />
     </form>
   );
 }

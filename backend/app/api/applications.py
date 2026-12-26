@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Reques
 from fastapi.responses import Response
 from pydantic import BaseModel
 from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.core.config import settings
@@ -17,6 +18,7 @@ from app.models.models import (
     Application,
     ApplicationFile,
     CommissionAssignment,
+    DirectoryItem,
     ExpertReview,
     User,
 )
@@ -27,6 +29,8 @@ from app.services.docs_gen import (
     generate_author_reference_pdf,
     generate_conclusion_docx,
     generate_conclusion_pdf,
+    requires_extra_review,
+    review_decision,
 )
 from app.services.files import (
     build_meaningful_filename,
@@ -40,9 +44,10 @@ from app.services.files import (
 from app.services.routing import (
     add_working_days,
     auto_select_commission,
-    count_working_days,
     determine_route,
     has_conflict_of_interest,
+    minimum_commission_size,
+    sirius_today,
     validate_publication_deadline,
 )
 
@@ -108,7 +113,7 @@ class CommissionSetRequest(BaseModel):
 class ReviewSubmitRequest(BaseModel):
     checkboxes: list[str]
     motivated_opinion: str = ""
-    decision: str = "approve"
+    decision: str | None = None
 
 
 def _csv_safe(value: str) -> str:
@@ -123,7 +128,7 @@ def _can_view_application(db: Session, user: User, app: Application) -> bool:
     # Любой не-админ (автор, эксперт, председатель, секретарь) всегда видит свои собственные заявки
     if app.author_id == user.id:
         return True
-    if user.role == "secretary" and app.status != "draft":
+    if user.role == "secretary" and app.submitted_at is not None and app.status != "draft":
         return True
     if user.role in ("expert", "chair"):
         assigned = db.scalar(
@@ -144,8 +149,8 @@ def _serialize_application_summary(
     assignments: list[CommissionAssignment] | None = None,
     reviews: list[ExpertReview] | None = None,
 ) -> dict:
-    days_left = count_working_days(date.today(), app.publication_date)
-    is_critical = app.status in ACTIVE_STATUSES and days_left < 15
+    deadline_ok, days_left = validate_publication_deadline(app.publication_date)
+    is_critical = app.status in ACTIVE_STATUSES and not deadline_ok
     try:
         coauthors = json.loads(app.coauthors_json or "[]")
     except json.JSONDecodeError:
@@ -352,6 +357,10 @@ def _validate_submit_requirements(db: Session, app: Application) -> None:
             t
             for f in files
             if f.file_kind == "author_ref_signed"
+            and f.mime_type in (
+                "application/pdf",
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            )
             and (t := _to_utc(f.created_at)) is not None
         ],
         default=None,
@@ -368,7 +377,7 @@ def _validate_submit_requirements(db: Session, app: Application) -> None:
         and (latest_content_at is None or signed_at_utc >= latest_content_at)
     )
     if app.is_student_work:
-        if not (has_valid_scan or (has_generated_ref and bool((app.supervisor_name or "").strip()))):
+        if not (app.supervisor_name or "").strip() or not (has_valid_scan or has_generated_ref):
             raise HTTPException(
                 status_code=400,
                 detail="Для обучающегося необходима актуальная подписанная авторская справка с указанием научного руководителя (переформируйте или загрузите скан после внесения изменений).",
@@ -387,6 +396,7 @@ def list_applications(
     search: str | None = None,
     critical_only: bool = False,
     archived_only: bool = False,
+    my_own: bool = False,
     author_id: int | None = None,
     scope: str | None = Query(default=None),
     current_user: User = Depends(get_current_user),
@@ -408,10 +418,10 @@ def list_applications(
         .order_by(Application.id.desc())
     )
 
-    if scope == "mine" or current_user.role == "author":
+    if my_own or scope == "mine" or current_user.role == "author":
         stmt = stmt.where(Application.author_id == current_user.id)
     elif current_user.role == "secretary":
-        stmt = stmt.where(Application.status != "draft")
+        stmt = stmt.where(Application.submitted_at.is_not(None), Application.status != "draft")
         if author_id is not None:
             stmt = stmt.where(Application.author_id == author_id)
     elif current_user.role in ("expert", "chair"):
@@ -450,6 +460,7 @@ def list_applications(
     if critical_only:
         results = [r for r in results if r["is_deadline_critical"]]
 
+    results.sort(key=lambda r: (not r["is_deadline_critical"], r["working_days_left"], -r["id"]))
     return results
 
 
@@ -461,7 +472,11 @@ def export_registry_csv(
     apps = db.scalars(
         select(Application)
         .options(joinedload(Application.author))
-        .where(Application.status.in_(["approved", "rejected", "archived"]))
+        .where(
+            Application.status.in_(["approved", "archived"]),
+            Application.conclusion_decision == "approved",
+            Application.chair_signed_at.is_not(None),
+        )
         .order_by(Application.id.asc())
     ).all()
 
@@ -547,6 +562,19 @@ def create_application(
     return _serialize_application_detail(db, app)
 
 
+@router.get("/publication-deadline")
+def publication_deadline(
+    publication_date: date,
+    current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
+):
+    allowed, days_left = validate_publication_deadline(publication_date)
+    return {
+        "allowed": allowed,
+        "working_days_left": days_left,
+        "max_upload_bytes": settings.MAX_UPLOAD_BYTES,
+    }
+
+
 @router.get("/{app_id}")
 def get_application(
     app_id: int,
@@ -572,7 +600,7 @@ def update_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -597,14 +625,14 @@ def update_application(
     if payload.publication_date is not None:
         app.publication_date = payload.publication_date
     if payload.language is not None:
-        app.language = payload.language.strip().lower()
+        app.language = payload.language.strip().lower() or "ru"
     if payload.direction is not None:
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
     if payload.pages_count is not None:
         app.pages_count = max(1, payload.pages_count)
     if payload.is_student_work is not None:
-        app.is_student_work = payload.is_student_work
+        app.is_student_work = payload.is_student_work or current_user.is_student
     if payload.supervisor_name is not None:
         app.supervisor_name = payload.supervisor_name
 
@@ -629,7 +657,7 @@ async def upload_application_file(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -641,9 +669,10 @@ async def upload_application_file(
 
     filename = file.filename or "document.docx"
     content = await read_upload_limited(file, settings.MAX_UPLOAD_BYTES)
-    _, mime_type = validate_upload(filename, content)
+    ext, mime_type = validate_upload(filename, content)
+    if file_kind == "author_ref_signed" and ext not in (".pdf", ".docx"):
+        raise HTTPException(status_code=400, detail="Прикрепите подписанную справку в PDF или DOCX.")
 
-    stored_name, sha256, size_bytes = save_file_bytes(filename, content)
     extracted_text = extract_text_from_bytes(filename, content)
     version = _next_file_version(db, app.id, file_kind)
 
@@ -660,6 +689,9 @@ async def upload_application_file(
     else:
         final_filename = filename
 
+    if len(final_filename) > 255:
+        raise HTTPException(status_code=400, detail="Сократите имя файла до 255 символов.")
+    stored_name, sha256, size_bytes = save_file_bytes(filename, content)
     now_utc = datetime.now(timezone.utc)
     record = ApplicationFile(
         application_id=app.id,
@@ -706,6 +738,22 @@ async def upload_application_file(
     }
 
 
+def _template_heading(db: Session, code: str, default: str) -> str:
+    item = db.scalar(select(DirectoryItem).where(
+        DirectoryItem.category == "doc_template",
+        DirectoryItem.code == code,
+        DirectoryItem.is_active.is_(True),
+    ))
+    if item:
+        try:
+            heading = json.loads(item.meta_json).get("heading")
+            if isinstance(heading, str) and heading.strip():
+                return heading.strip()
+        except (ValueError, AttributeError):
+            pass
+    return default
+
+
 @router.post("/{app_id}/generate-author-ref", dependencies=[Depends(verify_csrf)])
 def generate_author_ref(
     app_id: int,
@@ -713,7 +761,7 @@ def generate_author_ref(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -727,7 +775,8 @@ def generate_author_ref(
     signed_at = datetime.now(timezone.utc)
     app.author_ref_signed_at = signed_at
 
-    pdf_bytes = generate_author_reference_pdf(app, current_user, signed_at)
+    heading = _template_heading(db, "TPL_AUTHOR_REF", "АВТОРСКАЯ СПРАВКА")
+    pdf_bytes = generate_author_reference_pdf(app, current_user, signed_at, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("author_ref.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "author_ref_pdf")
     db.add(
@@ -747,7 +796,7 @@ def generate_author_ref(
         )
     )
 
-    docx_bytes = generate_author_reference_docx(app, current_user, signed_at)
+    docx_bytes = generate_author_reference_docx(app, current_user, signed_at, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("author_ref.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "author_ref_docx")
     db.add(
@@ -788,7 +837,7 @@ def submit_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -801,6 +850,12 @@ def submit_application(
     app.submitted_at = datetime.now(timezone.utc)
     app.return_reason = None
     app.secretary_comment = None
+    app.review_deadline = None
+    app.conclusion_decision = None
+    app.conclusion_text = None
+    app.conclusion_reg_date = None
+    app.chair_signed_at = None
+    app.chair_signed_by = None
 
     ip = resolve_client_ip(request)
     log_audit(db, current_user, "SUBMIT_APPLICATION", "application", app.id, {}, ip)
@@ -815,12 +870,12 @@ def withdraw_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Отозвать можно только собственную заявку.")
-    if app.status not in ("draft", "pending", "returned"):
+    if app.status not in ("draft", "pending", "returned") or app.accepted_at is not None:
         raise HTTPException(
             status_code=400,
             detail="Отзыв заявки возможен только до ее приема секретарем КВЭК.",
@@ -983,18 +1038,30 @@ def accept_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status != "pending":
         raise HTTPException(status_code=400, detail="Принять можно только заявку со статусом «На проверке».")
 
-    if not app.reg_number:
-        app.reg_number = f"ЭК-{date.today().year}-{app.id:04d}"
     app.accepted_at = datetime.now(timezone.utc)
     app.status = "accepted"
     if not app.review_deadline:
-        app.review_deadline = add_working_days(date.today(), 7)
+        app.review_deadline = add_working_days(sirius_today(), 7)
+
+    if not app.reg_number:
+        year = sirius_today().year
+        number = app.id
+        while True:
+            candidate = f"ЭК-{year}-{number:04d}"
+            try:
+                with db.begin_nested():
+                    app.reg_number = candidate
+                break
+            except IntegrityError:
+                if not db.scalar(select(Application.id).where(Application.reg_number == candidate)):
+                    raise
+                number += 1
 
     ip = resolve_client_ip(request)
     log_audit(db, current_user, "ACCEPT_APPLICATION", "application", app.id, {"reg_number": app.reg_number}, ip)
@@ -1010,7 +1077,7 @@ def return_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("pending", "accepted", "reviews_collected", "extra_review"):
@@ -1048,7 +1115,7 @@ def update_application_direction(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("pending", "accepted"):
@@ -1076,6 +1143,24 @@ def update_application_direction(
     return _serialize_application_detail(db, app)
 
 
+def _update_review_status(db: Session, app: Application) -> None:
+    db.flush()
+    assignments = db.scalars(
+        select(CommissionAssignment).where(CommissionAssignment.application_id == app.id)
+    ).all()
+    active_ids = [a.expert_id for a in assignments]
+    reviews = db.scalars(
+        select(ExpertReview).where(
+            ExpertReview.application_id == app.id,
+            ExpertReview.expert_id.in_(active_ids),
+        )
+    ).all()
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
+        app.status = "in_review"
+    else:
+        app.status = "extra_review" if requires_extra_review(reviews) else "reviews_collected"
+
+
 @router.post("/{app_id}/auto-route", dependencies=[Depends(verify_csrf)])
 def auto_route_application(
     app_id: int,
@@ -1084,7 +1169,7 @@ def auto_route_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("accepted", "in_review", "extra_review"):
@@ -1094,20 +1179,26 @@ def auto_route_application(
         )
 
     if payload.direction and payload.direction.strip():
+        if app.status != "accepted" and payload.direction.strip() != app.direction:
+            raise HTTPException(status_code=400, detail="После начала экспертизы направление изменить нельзя.")
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
 
     selection = auto_select_commission(db, app)
     if payload.apply:
-        if len(selection["members"]) < 3:
+        minimum = selection["minimum_members"]
+        if len(selection["members"]) < minimum:
             raise HTTPException(
                 status_code=400,
-                detail="Не удалось подобрать минимальный состав комиссии (3 эксперта без конфликта интересов).",
+                detail=f"Нужно назначить не менее {minimum} участников комиссии без конфликта интересов.",
+            )
+        if not any(member["role_in_commission"] == "chair" for member in selection["members"]):
+            raise HTTPException(
+                status_code=400,
+                detail="Для начала экспертизы назначьте доступного председателя КВЭК.",
             )
         app.route = selection["route"]
-        app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(date.today(), 7)
-        app.status = "in_review"
-
+        app.review_deadline = payload.review_deadline or app.review_deadline or add_working_days(sirius_today(), 7)
         new_member_ids = [m["expert_id"] for m in selection["members"]]
         db.query(CommissionAssignment).filter(CommissionAssignment.application_id == app.id).delete()
         db.query(ExpertReview).filter(
@@ -1124,6 +1215,7 @@ def auto_route_application(
                     assignment_reason=m["assignment_reason"],
                 )
             )
+        _update_review_status(db, app)
         ip = resolve_client_ip(request)
         log_audit(
             db,
@@ -1150,7 +1242,7 @@ def set_commission(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("accepted", "in_review", "extra_review"):
@@ -1160,10 +1252,11 @@ def set_commission(
         )
 
     unique_ids = list(dict.fromkeys(payload.expert_ids))
-    if len(unique_ids) < 3:
+    minimum = minimum_commission_size(db)
+    if len(unique_ids) < minimum:
         raise HTTPException(
             status_code=400,
-            detail="По Положению о КВЭК минимальный состав комиссии — 3 эксперта.",
+            detail=f"Минимальный состав комиссии: {minimum} чел.",
         )
 
     author_user = db.get(User, app.author_id)
@@ -1181,6 +1274,8 @@ def set_commission(
     for exp in experts:
         if not exp.is_active or exp.role not in ("expert", "chair"):
             raise HTTPException(status_code=400, detail=f"{exp.full_name} не является активным экспертом.")
+        if not exp.expert_profile or exp.expert_profile.status != "available":
+            raise HTTPException(status_code=400, detail=f"{exp.full_name} сейчас недоступен для назначения.")
         conflict, msg = has_conflict_of_interest(exp, app, author_user)
         if conflict:
             raise HTTPException(status_code=400, detail=f"Нарушение Положения: {msg}.")
@@ -1201,12 +1296,14 @@ def set_commission(
         )
 
     if payload.direction and payload.direction.strip():
+        if app.status != "accepted" and payload.direction.strip() != app.direction:
+            raise HTTPException(status_code=400, detail="После начала экспертизы направление изменить нельзя.")
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
     if payload.review_deadline:
         app.review_deadline = payload.review_deadline
-    if payload.start_review and app.status == "accepted":
-        app.status = "in_review"
+    if payload.start_review or app.status != "accepted":
+        _update_review_status(db, app)
 
     ip = resolve_client_ip(request)
     log_audit(
@@ -1222,6 +1319,19 @@ def set_commission(
     return _serialize_application_detail(db, app)
 
 
+def _review_formulations(db: Session, *, active_only: bool) -> dict[str, str]:
+    items = db.scalars(select(DirectoryItem).where(DirectoryItem.category == "checkbox_formula")).all()
+    formulations = CHECKBOX_FORMULATIONS.copy()
+    for item in items:
+        if item.code not in CHECKBOX_FORMULATIONS:
+            continue
+        if active_only and not item.is_active:
+            formulations.pop(item.code, None)
+        else:
+            formulations[item.code] = item.name
+    return formulations
+
+
 @router.post("/{app_id}/reviews", dependencies=[Depends(verify_csrf)])
 def submit_expert_review(
     app_id: int,
@@ -1230,7 +1340,7 @@ def submit_expert_review(
     current_user: User = Depends(require_roles("expert", "chair")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
@@ -1257,9 +1367,21 @@ def submit_expert_review(
             detail="Внесение или изменение экспертного мнения недоступно на текущей стадии заявки.",
         )
 
-    codes = [c.strip().upper() for c in payload.checkboxes if c.strip().upper() in CHECKBOX_FORMULATIONS]
-    if not codes:
-        raise HTTPException(status_code=400, detail="Выберите хотя бы один пункт А–Ж.")
+    codes = list(dict.fromkeys(c.strip().upper() for c in payload.checkboxes))
+    available = _review_formulations(db, active_only=True)
+    if not codes or any(c not in available for c in codes):
+        raise HTTPException(status_code=400, detail="Выберите пункты из перечня А–Ж.")
+    if (
+        {"А", "В"} <= set(codes)
+        or ("Б" in codes and ("Г" in codes or "Д" in codes))
+        or len({"В", "Д", "Ж"}.intersection(codes)) > 1
+    ):
+        raise HTTPException(status_code=400, detail="Выбраны взаимоисключающие формулировки.")
+    if not payload.motivated_opinion.strip():
+        raise HTTPException(status_code=400, detail="Укажите мотивированное мнение эксперта.")
+    decision = review_decision(codes)
+    if payload.decision is not None and payload.decision != decision:
+        raise HTTPException(status_code=400, detail="Решение должно соответствовать выбранным формулировкам.")
 
     review = db.scalar(
         select(ExpertReview).where(
@@ -1271,7 +1393,7 @@ def submit_expert_review(
     if review:
         review.checkboxes_json = json.dumps(codes, ensure_ascii=False)
         review.motivated_opinion = payload.motivated_opinion.strip()
-        review.decision = payload.decision
+        review.decision = decision
         review.signed_at = now
     else:
         review = ExpertReview(
@@ -1279,33 +1401,11 @@ def submit_expert_review(
             expert_id=current_user.id,
             checkboxes_json=json.dumps(codes, ensure_ascii=False),
             motivated_opinion=payload.motivated_opinion.strip(),
-            decision=payload.decision,
+            decision=decision,
             signed_at=now,
         )
         db.add(review)
-    db.flush()
-
-    active_ids = db.scalars(
-        select(CommissionAssignment.expert_id).where(CommissionAssignment.application_id == app.id)
-    ).all()
-    all_reviews = (
-        db.scalars(
-            select(ExpertReview).where(
-                ExpertReview.application_id == app.id,
-                ExpertReview.expert_id.in_(active_ids),
-            )
-        ).all()
-        if active_ids
-        else []
-    )
-
-    if len(all_reviews) >= max(3, len(active_ids)):
-        all_codes = {
-            c
-            for r in all_reviews
-            for c in json.loads(r.checkboxes_json or "[]")
-        }
-        app.status = "extra_review" if "Д" in all_codes else "reviews_collected"
+    _update_review_status(db, app)
 
     ip = resolve_client_ip(request)
     log_audit(
@@ -1314,11 +1414,22 @@ def submit_expert_review(
         "SUBMIT_EXPERT_REVIEW",
         "application",
         app.id,
-        {"checkboxes": codes, "decision": payload.decision},
+        {"checkboxes": codes, "decision": decision},
         ip,
     )
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+def _next_conclusion_number(db: Session, year: int) -> str:
+    prefix = f"ЗК-{year}-"
+    if db.get_bind().dialect.name == "postgresql":
+        db.execute(select(func.pg_advisory_xact_lock(1557, year)))
+    numbers = db.scalars(
+        select(Application.conclusion_reg_number).where(Application.conclusion_reg_number.startswith(prefix))
+    )
+    last_number = max((int(n[len(prefix):]) for n in numbers if n[len(prefix):].isdecimal()), default=0)
+    return f"{prefix}{last_number + 1:04d}"
 
 
 @router.post("/{app_id}/conclusion", dependencies=[Depends(verify_csrf)])
@@ -1328,7 +1439,7 @@ def generate_conclusion(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("reviews_collected", "extra_review"):
@@ -1359,18 +1470,22 @@ def generate_conclusion(
             detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
         )
 
-    decision, text = assemble_conclusion_text(app, reviews)
+    decision, text = assemble_conclusion_text(app, reviews, _review_formulations(db, active_only=False))
+    app.status = "on_signing"
+    app.conclusion_reg_date = sirius_today()
     if not app.conclusion_reg_number:
-        app.conclusion_reg_number = f"ЗК-{date.today().year}-{app.id:04d}"
-    app.conclusion_reg_date = date.today()
+        db.flush()
+        app.conclusion_reg_number = _next_conclusion_number(db, app.conclusion_reg_date.year)
+    app.chair_signed_at = None
+    app.chair_signed_by = None
     app.conclusion_decision = decision
     app.conclusion_text = text
-    app.status = "on_signing"
 
     author_user = db.get(User, app.author_id)
     comm_users = [a.expert for a in assignments]
 
-    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews)
+    heading = _template_heading(db, "TPL_CONCLUSION", "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ")
+    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("conclusion.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "conclusion_pdf")
     db.add(
@@ -1388,7 +1503,7 @@ def generate_conclusion(
         )
     )
 
-    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews)
+    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("conclusion.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "conclusion_docx")
     db.add(
@@ -1427,7 +1542,7 @@ def approve_conclusion(
     current_user: User = Depends(require_roles("chair")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
@@ -1464,7 +1579,7 @@ def approve_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 3 or len(reviews) < max(3, len(active_ids)):
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
         raise HTTPException(status_code=400, detail="Кворум действующей комиссии (минимум 3 эксперта) не собран.")
 
     now = datetime.now(timezone.utc)
@@ -1477,18 +1592,21 @@ def approve_conclusion(
     elif app.conclusion_decision == "returned":
         app.status = "returned"
         app.return_reason = app.return_reason or "Возврат автору по итогам экспертизы КВЭК (пункт Ж)"
-    else:
+    elif app.conclusion_decision == "approved":
         app.status = "approved"
+    else:
+        raise HTTPException(status_code=400, detail="Сформируйте заключение с итоговым решением комиссии.")
     comm_users = [a.expert for a in assignments]
 
-    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews)
+    heading = _template_heading(db, "TPL_CONCLUSION", "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ")
+    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("conclusion_signed.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "conclusion_pdf")
     db.add(
         ApplicationFile(
             application_id=app.id,
             file_kind="conclusion_pdf",
-            original_filename=f"Заключение_{app.conclusion_reg_number}_утв.pdf",
+            original_filename=f"Заключение_{app.conclusion_reg_number}_v{pdf_ver}_утв.pdf",
             stored_filename=pdf_stored,
             mime_type="application/pdf",
             size_bytes=pdf_len,
@@ -1501,14 +1619,14 @@ def approve_conclusion(
         )
     )
 
-    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews)
+    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("conclusion_signed.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "conclusion_docx")
     db.add(
         ApplicationFile(
             application_id=app.id,
             file_kind="conclusion_docx",
-            original_filename=f"Заключение_{app.conclusion_reg_number}_утв.docx",
+            original_filename=f"Заключение_{app.conclusion_reg_number}_v{docx_ver}_утв.docx",
             stored_filename=docx_stored,
             mime_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             size_bytes=docx_len,
@@ -1546,7 +1664,7 @@ def archive_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("approved", "rejected"):
@@ -1557,3 +1675,126 @@ def archive_application(
     log_audit(db, current_user, "ARCHIVE_APPLICATION", "application", app.id, {}, ip)
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+import re as _ai_re
+import threading as _ai_threading
+import time as _ai_time
+from typing import Literal as _AiLiteral
+from app.models.models import AiTrainingExample
+from app.services.ai_adapter import chat_with_ai
+
+_AI_RATE: dict[int, list[float]] = {}
+_AI_TRAIN_RATE: dict[int, list[float]] = {}
+_AI_RATE_LOCK = _ai_threading.Lock()
+
+from pydantic import Field
+
+
+class AiHistoryMessage(BaseModel):
+    role: _AiLiteral["user", "assistant"]
+    text: str = Field(min_length=1, max_length=800)
+
+
+class AiChatIn(BaseModel):
+    message: str = Field(min_length=1, max_length=1200)
+    history: list[AiHistoryMessage] = Field(default_factory=list, max_length=6)
+    file_id: int | None = None
+
+
+class AiTrainIn(BaseModel):
+    pattern_note: str = Field(min_length=3, max_length=300)
+
+
+def _check_ai_rate(bucket: dict[int, list[float]], user_id: int, limit: int, err_msg: str) -> None:
+    now = _ai_time.time()
+    with _AI_RATE_LOCK:
+        if len(bucket) > 500:
+            stale = [uid for uid, ts in bucket.items() if not ts or now - ts[-1] >= 60]
+            for uid in stale:
+                del bucket[uid]
+        hist = [t for t in bucket.get(user_id, []) if now - t < 60]
+        if len(hist) >= limit:
+            raise HTTPException(status_code=429, detail=err_msg)
+        hist.append(now)
+        bucket[user_id] = hist
+
+
+def _ai_materials(db: Session, app_id: int) -> list[ApplicationFile]:
+    files = db.scalars(
+        select(ApplicationFile)
+        .where(ApplicationFile.application_id == app_id, ApplicationFile.file_kind.in_(("material", "abstract_ru")))
+        .order_by(ApplicationFile.version.desc(), ApplicationFile.id.desc())
+    ).all()
+    latest = {}
+    for file in files:
+        latest.setdefault(file.file_kind, file)
+    return [latest[kind] for kind in ("material", "abstract_ru") if kind in latest]
+
+
+@router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
+def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, response: Response, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    _check_ai_rate(_AI_RATE, current_user.id, 6, "Не более 6 запросов к ИИ в минуту.")
+
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="ИИ доступен только по назначенным вам заявкам.")
+
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+
+    dirs = [d.name for d in db.scalars(select(DirectoryItem).where(DirectoryItem.category == "direction", DirectoryItem.is_active == True)).all()]
+    files = _ai_materials(db, app_id)
+    selected = next((f for f in files if payload.file_id is None or f.id == payload.file_id), None)
+    if not selected:
+        raise HTTPException(status_code=404, detail="Материал заявки не найден или заменён новой версией.")
+    if not selected.extracted_text or not selected.extracted_text.strip():
+        raise HTTPException(status_code=400, detail="В выбранном файле нет распознанного текста для анализа.")
+    examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
+    res = chat_with_ai(
+        selected.extracted_text,
+        payload.message.strip(),
+        allowed_directions=dirs,
+        examples=examples,
+        history=[h.model_dump() for h in payload.history],
+    )
+    response.headers["Cache-Control"] = "no-store"
+    log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, resolve_client_ip(request))
+    db.commit()
+    return res
+
+@router.post("/{app_id}/ai-train", dependencies=[Depends(verify_csrf)])
+def api_ai_train(app_id: int, payload: AiTrainIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    _check_ai_rate(_AI_TRAIN_RATE, current_user.id, 5, "Не более 5 эталонов в минуту.")
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="Обучение ИИ доступно только назначенным экспертам.")
+    clean_note = _ai_re.sub(r"[\x00-\x1f\x7f]+", " ", payload.pattern_note).strip()
+    if len(clean_note) < 3:
+        raise HTTPException(status_code=400, detail="Введите корректный текст эталона.")
+    db.add(AiTrainingExample(pattern_note=clean_note, created_by_id=current_user.id))
+    db.flush()
+    total = len(db.scalars(select(AiTrainingExample)).all())
+    log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_id, {"route": "ai"}, resolve_client_ip(request))
+    db.commit()
+    return {"ok": True, "total_examples": total}
+
+
+@router.get("/{app_id}/ai-context")
+def api_ai_context(app_id: int, request: Request, response: Response, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
+        raise HTTPException(status_code=403, detail="Доступ разрешён только назначенным экспертам.")
+    app_obj = db.get(Application, app_id)
+    if not app_obj:
+        raise HTTPException(status_code=404, detail="Заявка не найдена.")
+    files_out = []
+    for f in _ai_materials(db, app_id):
+        files_out.append({
+            "id": f.id,
+            "file_kind": f.file_kind,
+            "original_name": f.original_filename,
+            "text": getattr(f, "extracted_text", "") or "",
+        })
+    response.headers["Cache-Control"] = "no-store"
+    log_audit(db, current_user, "AI_DOC_VIEW", "application", app_obj.id, {"route": app_obj.route}, resolve_client_ip(request))
+    db.commit()
+    return {"id": app_obj.id, "reg_number": app_obj.reg_number, "title": app_obj.title, "direction": app_obj.direction, "files": files_out}

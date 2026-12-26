@@ -1,30 +1,36 @@
 import json
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.models import Application, CommissionAssignment, ExpertProfile, User
+from app.models.models import Application, CommissionAssignment, DirectoryItem, ExpertProfile, User
 
 # Праздничные нерабочие дни РФ (2026-2027) для расчета 15 рабочих дней
 RU_HOLIDAYS_2026_2027: set[date] = {
     # 2026
     date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 3), date(2026, 1, 4),
-    date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8),
+    date(2026, 1, 5), date(2026, 1, 6), date(2026, 1, 7), date(2026, 1, 8), date(2026, 1, 9),
     date(2026, 2, 23), date(2026, 3, 8), date(2026, 3, 9),
     date(2026, 5, 1), date(2026, 5, 9), date(2026, 5, 11),
     date(2026, 6, 12), date(2026, 11, 4), date(2026, 12, 31),
     # 2027
     date(2027, 1, 1), date(2027, 1, 2), date(2027, 1, 3), date(2027, 1, 4),
     date(2027, 1, 5), date(2027, 1, 6), date(2027, 1, 7), date(2027, 1, 8),
-    date(2027, 2, 23), date(2027, 3, 8),
+    date(2027, 2, 22), date(2027, 2, 23), date(2027, 3, 8),
     date(2027, 5, 1), date(2027, 5, 3), date(2027, 5, 9), date(2027, 5, 10),
-    date(2027, 6, 12), date(2027, 6, 14), date(2027, 11, 4),
+    date(2027, 6, 12), date(2027, 6, 14), date(2027, 11, 4), date(2027, 11, 5), date(2027, 12, 31),
 }
 
 
+def sirius_today() -> date:
+    return datetime.now(timezone(timedelta(hours=3))).date()
+
+
 def is_working_day(day: date) -> bool:
+    if day == date(2027, 2, 20):
+        return True
     return day.weekday() < 5 and day not in RU_HOLIDAYS_2026_2027
 
 
@@ -55,7 +61,7 @@ def validate_publication_deadline(
     today: date | None = None,
     min_working_days: int = 15,
 ) -> tuple[bool, int]:
-    ref_today = today or date.today()
+    ref_today = today or sirius_today()
     days_left = count_working_days(ref_today, publication_date)
     return days_left >= min_working_days, days_left
 
@@ -127,6 +133,7 @@ def has_conflict_of_interest(
 
 STATUS_LABELS_RU = {
     "vacation": "в отпуске",
+    "sick_leave": "на больничном",
     "business_trip": "в командировке",
     "sick_leave": "на больничном",
     "inactive": "неактивен",
@@ -150,22 +157,53 @@ def _get_expert_workload_map(
     return {int(eid): int(cnt) for eid, cnt in rows}
 
 
+def can_substitute(profile: ExpertProfile, deputy: ExpertProfile, route: str | None = None) -> bool:
+    routes = {route} if route else set(profile.routes.split(","))
+    return (
+        deputy.user_id != profile.user_id
+        and deputy.user.is_active
+        and deputy.status == "available"
+        and deputy.user.role == profile.user.role
+        and bool(routes.intersection(deputy.routes.split(",")))
+    )
+
+
+def minimum_commission_size(db: Session) -> int:
+    item = db.scalar(select(DirectoryItem).where(
+        DirectoryItem.category == "commission_config",
+        DirectoryItem.code == "MIN_MEMBERS",
+        DirectoryItem.is_active.is_(True),
+    ))
+    if item:
+        try:
+            value = json.loads(item.meta_json).get("value")
+            if type(value) is int and value >= 3:
+                return value
+        except (ValueError, AttributeError):
+            pass
+    return 3
+
+
 def auto_select_commission(db: Session, app: Application) -> dict:
+    minimum = minimum_commission_size(db)
     route = determine_route(app.direction)
     author_user = db.get(User, app.author_id)
     workload_map = _get_expert_workload_map(db, exclude_app_id=app.id)
 
     profiles = db.scalars(
         select(ExpertProfile)
+        .where(ExpertProfile.user.has(User.is_active & User.role.in_(("expert", "chair"))))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
     ).all()
 
     route_profiles = [
         p for p in profiles
-        if p.user.is_active and route in [r.strip() for r in p.routes.split(",")]
+        if route in [r.strip() for r in p.routes.split(",")]
     ]
     primary_profiles = [p for p in route_profiles if p.is_primary]
-    primary_profiles.sort(key=lambda p: (not p.is_chair, workload_map.get(p.user_id, 0), p.user_id))
+    primary_profiles.sort(
+        key=lambda p: (p.user.role != "chair", workload_map.get(p.user_id, 0), p.user_id)
+    )
 
     selected: list[dict] = []
     selected_ids: set[int] = set()
@@ -179,16 +217,16 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         primary_load = workload_map.get(primary_user.id, 0)
         conflict, conflict_msg = has_conflict_of_interest(primary_user, app, author_user)
 
+        deputy = prof.deputy_user
+        dep_prof = profile_by_user_id.get(deputy.id) if deputy else None
+        dep_available = dep_prof is not None and can_substitute(prof, dep_prof, route)
+
         if not conflict and prof.status == "available":
-            deputy = prof.deputy_user
-            if not prof.is_chair and deputy and deputy.is_active:
-                dep_prof = profile_by_user_id.get(deputy.id)
-                dep_available = dep_prof is None or dep_prof.status == "available"
+            if primary_user.role == "expert" and deputy and dep_available:
                 dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
                 dep_load = workload_map.get(deputy.id, 0)
                 if (
-                    dep_available
-                    and not dep_conflict
+                    not dep_conflict
                     and deputy.id not in selected_ids
                     and primary_load - dep_load >= 2
                 ):
@@ -215,7 +253,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                 selected.append({
                     "expert_id": primary_user.id,
                     "full_name": primary_user.full_name,
-                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                     "replaced_expert_id": None,
                     "replaced_expert_name": None,
                     "assignment_reason": f"Основной состав КВЭК (активных заявок: {primary_load})",
@@ -230,19 +268,16 @@ def auto_select_commission(db: Session, app: Application) -> dict:
         )
         notes.append(f"Исключен {primary_user.full_name}: {reason_prefix}")
 
-        deputy = prof.deputy_user
-        if deputy and deputy.is_active:
-            dep_prof = profile_by_user_id.get(deputy.id)
-            dep_available = dep_prof is None or dep_prof.status == "available"
+        if deputy and dep_available:
             dep_conflict, _ = has_conflict_of_interest(deputy, app, author_user)
-            if dep_available and not dep_conflict and deputy.id not in selected_ids:
+            if not dep_conflict and deputy.id not in selected_ids:
                 dep_load = workload_map.get(deputy.id, 0)
                 selected_ids.add(deputy.id)
                 reason = f"Замена {primary_user.full_name}: {reason_prefix}"
                 selected.append({
                     "expert_id": deputy.id,
                     "full_name": deputy.full_name,
-                    "role_in_commission": "chair" if prof.is_chair else "member",
+                    "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                     "replaced_expert_id": primary_user.id,
                     "replaced_expert_name": primary_user.full_name,
                     "assignment_reason": reason,
@@ -250,8 +285,8 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                 })
                 notes.append(f"Назначен замещающий эксперт: {deputy.full_name} (активных заявок: {dep_load})")
 
-    # Добор до минимального кворума 3 человека с учетом наименьшей текущей нагрузки
-    if len(selected) < 3:
+    # Добор до минимального состава с учетом текущей нагрузки
+    if len(selected) < minimum:
         other_profiles = [p for p in profiles if p not in route_profiles]
         fallback_pool = sorted(
             route_profiles,
@@ -261,10 +296,10 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             key=lambda p: (workload_map.get(p.user_id, 0), not p.is_primary, p.user_id),
         )
         for prof in fallback_pool:
-            if len(selected) >= 3:
+            if len(selected) >= minimum:
                 break
             cand = prof.user
-            if not cand.is_active or prof.status != "available" or cand.id in selected_ids:
+            if prof.status != "available" or cand.id in selected_ids:
                 continue
             cand_conflict, _ = has_conflict_of_interest(cand, app, author_user)
             if cand_conflict:
@@ -274,18 +309,22 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             selected.append({
                 "expert_id": cand.id,
                 "full_name": cand.full_name,
-                "role_in_commission": "chair" if prof.is_chair else "member",
+                "role_in_commission": "chair" if prof.user.role == "chair" else "member",
                 "replaced_expert_id": None,
                 "replaced_expert_name": None,
                 "assignment_reason": f"Добор до минимального состава КВЭК (активных заявок: {cand_load})",
                 "active_load": cand_load,
             })
 
+    if not any(member["role_in_commission"] == "chair" for member in selected):
+        notes.append("Нет доступного председателя КВЭК. Выберите председателя вручную.")
+
     if not balanced_by_load:
         notes.append("Подбор выполнен с учетом текущей нагрузки экспертов.")
 
     return {
         "route": route,
+        "minimum_members": minimum,
         "members": selected,
         "notes": notes,
     }
