@@ -80,21 +80,22 @@ sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
 
 ---
 
-## 5. Запуск и установка на Windows (PowerShell)
+## 5. Запуск и установка на Windows (через GitHub CLI `gh`)
 
-### А. Быстрый запуск после включения ПК (если всё уже установлено)
+### Шаг 1. Установка GitHub CLI (`gh`), авторизация и клонирование репозитория
+Откройте **PowerShell** и выполните:
 ```powershell
-cd $HOME\expertise-app
-docker compose up -d --build
-Start-Process "http://localhost:3000"
+winget install --id GitHub.cli -e --accept-source-agreements --accept-package-agreements
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
+gh auth login
+gh repo clone saveskovaolgasergeevna00-collab/expertise-app -- -b dev --single-branch
+cd expertise-app
 ```
 
-### Б. Полная установка с нуля на Windows (пропускает уже установленное)
-Откройте **PowerShell от имени администратора** (`Win + R` -> `powershell` -> `Ctrl + Shift + Enter`) и выполните:
+### Шаг 2. Установка зависимостей, сборка и запуск (пропускает уже установленное)
+В том же окне **PowerShell** выполните:
 ```powershell
-winget install --id Git.Git -e --accept-source-agreements --accept-package-agreements
-cd $HOME
-git clone -b dev --single-branch https://github.comsaveskovaolgasergeevna00-collab/expertise-app.git
-cd expertise-app
+foreach ($pkg in @("Python.Python.3.12","OpenJS.NodeJS.LTS","Docker.DockerDesktop","Ollama.Ollama")) { winget list --id $pkg -e *> $null; if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements } }
+$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
 powershell -ExecutionPolicy Bypass -File .\deploy.ps1
 ```
