@@ -491,7 +491,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     </div>
                     <div className="file-list__actions">
                       <StatusBadge status={app.status} />
-                      {app.status !== 'archived' && (
+                      {['draft', 'withdrawn', 'approved', 'rejected'].includes(app.status) && (
                         <button
                           type="button"
                           className="btn btn--danger btn--sm"

@@ -30,7 +30,7 @@ from app.models.models import (
     User,
 )
 
-from app.services.routing import can_substitute
+from app.services.routing import ACTIVE_WORKLOAD_STATUSES, can_substitute
 
 router = APIRouter(tags=["admin"])
 
@@ -226,6 +226,20 @@ def update_user(
         if payload.role not in VALID_ROLES:
             raise HTTPException(status_code=400, detail="Недопустимая роль.")
         if user.role != payload.role:
+            assigned = db.scalar(
+                select(CommissionAssignment.id)
+                .join(Application, Application.id == CommissionAssignment.application_id)
+                .where(
+                    CommissionAssignment.expert_id == user_id,
+                    Application.status.in_(ACTIVE_WORKLOAD_STATUSES),
+                )
+                .limit(1)
+            )
+            if assigned:
+                raise HTTPException(
+                    status_code=400,
+                    detail="Перед сменой роли замените эксперта в действующих комиссиях.",
+                )
             revoke_session = True
         user.role = payload.role
         if payload.role in ("expert", "chair"):
@@ -309,7 +323,10 @@ def delete_user(
     has_apps = db.scalar(select(Application.id).where(Application.author_id == user_id).limit(1))
     has_files = db.scalar(select(ApplicationFile.id).where(ApplicationFile.uploaded_by == user_id).limit(1))
     has_reviews = db.scalar(select(ExpertReview.id).where(ExpertReview.expert_id == user_id).limit(1))
-    if has_apps or has_files or has_reviews:
+    has_assignments = db.scalar(select(CommissionAssignment.id).where(
+        CommissionAssignment.expert_id == user_id
+    ).limit(1))
+    if has_apps or has_files or has_reviews or has_assignments:
         raise HTTPException(
             status_code=400,
             detail="Нельзя удалить учетную запись, связанную с заявками, файлами или экспертными заключениями. Используйте блокировку.",
@@ -319,7 +336,6 @@ def delete_user(
     db.query(CommissionAssignment).filter(CommissionAssignment.replaced_expert_id == user_id).update(
         {"replaced_expert_id": None}
     )
-    db.query(CommissionAssignment).filter(CommissionAssignment.expert_id == user_id).delete()
     db.query(ExpertProfile).filter(ExpertProfile.user_id == user_id).delete()
 
     deleted_role = user.role
@@ -393,6 +409,8 @@ def delete_admin_application(
     if not app or app.status == "archived":
         raise HTTPException(status_code=404, detail="Заявка не найдена или уже перемещена в архив.")
 
+    if app.status not in ("draft", "withdrawn", "approved", "rejected"):
+        raise HTTPException(status_code=400, detail="Заявка в работе. Передать её в архив можно после завершения.")
     old_status = app.status
     reg_num = app.reg_number
 
@@ -429,11 +447,10 @@ def list_experts(
         .order_by(ExpertProfile.is_chair.desc(), ExpertProfile.id.asc())
     ).all()
 
-    active_statuses = {"in_review", "extra_review", "reviews_collected", "on_signing"}
     workload_rows = db.execute(
         select(CommissionAssignment.expert_id, func.count(CommissionAssignment.id))
         .join(Application, Application.id == CommissionAssignment.application_id)
-        .where(Application.status.in_(active_statuses))
+        .where(Application.status.in_(ACTIVE_WORKLOAD_STATUSES))
         .group_by(CommissionAssignment.expert_id)
     ).all()
     workload_map = {row[0]: row[1] for row in workload_rows}

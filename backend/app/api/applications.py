@@ -842,6 +842,12 @@ def submit_application(
     app.submitted_at = datetime.now(timezone.utc)
     app.return_reason = None
     app.secretary_comment = None
+    app.review_deadline = None
+    app.conclusion_decision = None
+    app.conclusion_text = None
+    app.conclusion_reg_date = None
+    app.chair_signed_at = None
+    app.chair_signed_by = None
 
     ip = resolve_client_ip(request)
     log_audit(db, current_user, "SUBMIT_APPLICATION", "application", app.id, {}, ip)
@@ -1036,7 +1042,7 @@ def accept_application(
         app.review_deadline = add_working_days(sirius_today(), 7)
 
     if not app.reg_number:
-        year = date.today().year
+        year = sirius_today().year
         number = app.id
         while True:
             candidate = f"ЭК-{year}-{number:04d}"
@@ -1458,7 +1464,7 @@ def generate_conclusion(
 
     decision, text = assemble_conclusion_text(app, reviews, _review_formulations(db, active_only=False))
     app.status = "on_signing"
-    app.conclusion_reg_date = date.today()
+    app.conclusion_reg_date = sirius_today()
     if not app.conclusion_reg_number:
         db.flush()
         app.conclusion_reg_number = _next_conclusion_number(db, app.conclusion_reg_date.year)
@@ -1565,7 +1571,7 @@ def approve_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 3 or len(reviews) < max(3, len(active_ids)):
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
         raise HTTPException(status_code=400, detail="Кворум действующей комиссии (минимум 3 эксперта) не собран.")
 
     now = datetime.now(timezone.utc)
@@ -1578,8 +1584,10 @@ def approve_conclusion(
     elif app.conclusion_decision == "returned":
         app.status = "returned"
         app.return_reason = app.return_reason or "Возврат автору по итогам экспертизы КВЭК (пункт Ж)"
-    else:
+    elif app.conclusion_decision == "approved":
         app.status = "approved"
+    else:
+        raise HTTPException(status_code=400, detail="Сформируйте заключение с итоговым решением комиссии.")
     comm_users = [a.expert for a in assignments]
 
     heading = _template_heading(db, "TPL_CONCLUSION", "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ")
