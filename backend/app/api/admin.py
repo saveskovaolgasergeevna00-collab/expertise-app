@@ -16,6 +16,7 @@ from app.core.security import (
     require_roles,
     resolve_client_ip,
     sanitize_audit_details,
+    validate_password_strength,
     verify_audit_chain,
     verify_csrf,
 )
@@ -155,8 +156,7 @@ def create_user(
     clean_login = payload.login.strip().lower()
     if not clean_login or not payload.full_name.strip():
         raise HTTPException(status_code=400, detail="Логин и ФИО обязательны.")
-    if len(payload.password) < 8:
-        raise HTTPException(status_code=400, detail="Пароль должен содержать не менее 8 символов.")
+    validate_password_strength(payload.password, clean_login)
     if db.scalar(select(User).where(User.login == clean_login)):
         raise HTTPException(status_code=409, detail="Пользователь с таким логином уже существует.")
 
@@ -269,8 +269,7 @@ def update_user(
     if payload.supervisor_name is not None:
         user.supervisor_name = payload.supervisor_name
     if payload.new_password is not None and payload.new_password.strip():
-        if len(payload.new_password) < 8:
-            raise HTTPException(status_code=400, detail="Новый пароль должен содержать не менее 8 символов.")
+        validate_password_strength(payload.new_password, user.login)
         user.password_hash = hash_password(payload.new_password)
         revoke_session = True
 
@@ -442,7 +441,7 @@ def list_experts(
 ):
     profiles = db.scalars(
         select(ExpertProfile)
-        .where(ExpertProfile.user.has(User.role == "expert"))
+        .where(ExpertProfile.user.has(User.role.in_(("expert", "chair"))))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
         .order_by(ExpertProfile.is_chair.desc(), ExpertProfile.id.asc())
     ).all()

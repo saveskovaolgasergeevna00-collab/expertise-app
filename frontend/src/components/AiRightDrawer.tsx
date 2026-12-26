@@ -10,7 +10,7 @@ export function AiRightDrawer({ user }: { user: UserInfo }) {
   const [txt, setTxt] = useState('');
   const [busy, setBusy] = useState(false);
   const [msgs, setMsgs] = useState<{ r: 'u' | 'a'; t: string; b?: string }[]>([
-    { r: 'a', t: 'Привет! Выберите заявку вверху и задайте вопрос по тексту или нажмите быструю проверку.' },
+    { r: 'a', t: 'Выберите заявку в списке и задайте вопрос по тексту или запустите быструю проверку.' },
   ]);
   const endRef = useRef<HTMLDivElement | null>(null);
 
@@ -53,47 +53,50 @@ export function AiRightDrawer({ user }: { user: UserInfo }) {
     });
     if (res.ok) {
       const d = await res.json();
-      setMsgs((p) => [...p, { r: 'a', t: `🎓 Эталон сохранён в базу ИИ (всего: ${d.total_examples}).` }]);
+      setMsgs((p) => [...p, { r: 'a', t: `Эталон сохранён в базу КВЭК (всего: ${d.total_examples}).` }]);
     }
   };
 
   if (!open) {
     return (
-      <button type="button" onClick={() => setOpen(true)} style={{ position: 'fixed', right: 20, bottom: 20, zIndex: 1000, background: '#0096c7', color: '#fff', border: 'none', borderRadius: 999, padding: '12px 20px', fontSize: 14, fontWeight: 700, boxShadow: '0 8px 24px rgba(0,150,199,0.35)', cursor: 'pointer' }}>
-        🤖 ИИ-чат КВЭК
+      <button type="button" className="btn btn--primary ai-drawer-fab" onClick={() => setOpen(true)}>
+        ИИ-помощник КВЭК
       </button>
     );
   }
 
   return (
-    <aside style={{ position: 'fixed', right: 18, bottom: 18, width: 370, maxWidth: '94vw', height: 500, maxHeight: '80vh', background: '#fff', border: '1px solid #cbd5e1', borderRadius: 16, boxShadow: '0 16px 40px rgba(15,23,42,0.2)', zIndex: 1000, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <div style={{ background: '#0f172a', color: '#fff', padding: '10px 14px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <div><div style={{ fontWeight: 700, fontSize: 14 }}>🤖 ИИ-чат КВЭК</div><div style={{ fontSize: 11, color: '#94a3b8' }}>Локальная модель · 152-ФЗ</div></div>
-        <button type="button" onClick={() => setOpen(false)} style={{ background: 'rgba(255,255,255,0.16)', color: '#fff', border: 'none', borderRadius: 8, padding: '4px 10px', fontSize: 12.5, fontWeight: 700, cursor: 'pointer' }}>— Свернуть</button>
+    <aside className="ai-drawer">
+      <div className="ai-drawer__head">
+        <div>
+          <div className="ai-drawer__title">ИИ-помощник КВЭК</div>
+          <div className="ai-drawer__sub">Локальный контур · 152-ФЗ</div>
+        </div>
+        <button type="button" className="btn btn--secondary btn--sm" onClick={() => setOpen(false)}>Свернуть</button>
       </div>
-      <div style={{ padding: '8px 12px', background: '#f8fafc', borderBottom: '1px solid #e2e8f0' }}>
-        <select className="input" value={id} onChange={(e) => setId(Number(e.target.value))} style={{ fontSize: 12.5, padding: '5px 8px' }}>
+      <div className="ai-drawer__toolbar">
+        <select className="input" value={id} onChange={(e) => setId(Number(e.target.value))} style={{ fontSize: '0.82rem', padding: '0.35rem 0.55rem' }}>
           {apps.map((a) => <option key={a.id} value={a.id}>{a.reg_number || `#${a.id}`} · {a.title.slice(0, 42)}</option>)}
         </select>
-        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
-          <button type="button" disabled={!id || busy} onClick={() => void ask('Проверь материал по пунктам А–Ж.')} style={{ fontSize: 11.5, padding: '3px 8px', borderRadius: 10, border: '1px solid #bae6fd', background: '#e0f2fe', color: '#0369a1', fontWeight: 600, cursor: 'pointer' }}>✨ Проверить А–Ж</button>
-          <button type="button" disabled={!id || busy} onClick={() => void ask('Есть ли признаки двойного назначения или гостайны?')} style={{ fontSize: 11.5, padding: '3px 8px', borderRadius: 10, border: '1px solid #e2e8f0', background: '#fff', color: '#334155', fontWeight: 600, cursor: 'pointer' }}>🔍 Риски ФСТЭК</button>
-          <button type="button" disabled={!id || busy} onClick={() => void train()} style={{ fontSize: 11.5, padding: '3px 8px', borderRadius: 10, border: '1px solid #bbf7d0', background: '#dcfce7', color: '#166534', fontWeight: 600, cursor: 'pointer' }}>🎓 Дообучить</button>
+        <div className="ai-drawer__chips">
+          <button type="button" className="btn btn--secondary btn--sm" disabled={!id || busy} onClick={() => void ask('Проверь материал по пунктам А–Ж.')}>Проверить А–Ж</button>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={!id || busy} onClick={() => void ask('Есть ли признаки двойного назначения или гостайны?')}>Риски ФСТЭК</button>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={!id || busy} onClick={() => void train()}>Эталон</button>
         </div>
       </div>
-      <div style={{ flex: 1, overflowY: 'auto', padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }}>
+      <div className="ai-drawer__messages">
         {msgs.map((m, i) => (
-          <div key={i} style={{ alignSelf: m.r === 'u' ? 'flex-end' : 'flex-start', maxWidth: '88%', background: m.r === 'u' ? '#0096c7' : '#f1f5f9', color: m.r === 'u' ? '#fff' : '#0f172a', padding: '8px 11px', borderRadius: 12, fontSize: 13, lineHeight: 1.4, whiteSpace: 'pre-wrap' }}>
-            {m.b && <div style={{ fontSize: 10.5, fontWeight: 700, opacity: 0.75, marginBottom: 3 }}>{m.b}</div>}
+          <div key={i} className={'ai-msg ' + (m.r === 'u' ? 'ai-msg--user' : 'ai-msg--assistant')} style={{ fontSize: '0.84rem' }}>
+            {m.b && <div className="ai-msg__provider">{m.b}</div>}
             {m.t}
           </div>
         ))}
-        {busy && <div style={{ fontSize: 12.5, color: '#64748b', fontStyle: 'italic' }}>⏳ Нейросеть думает...</div>}
+        {busy && <div className="muted-sm">Анализирую материал…</div>}
         <div ref={endRef} />
       </div>
-      <form onSubmit={(e) => { e.preventDefault(); void ask(txt); }} style={{ padding: 8, borderTop: '1px solid #e2e8f0', background: '#f8fafc', display: 'flex', gap: 6 }}>
-        <input type="text" className="input" placeholder="Спросите ИИ..." value={txt} onChange={(e) => setTxt(e.target.value)} disabled={!id || busy} style={{ flex: 1, fontSize: 13, padding: '6px 9px' }} />
-        <button type="submit" className="btn btn--primary btn--sm" disabled={!id || busy || !txt.trim()}>➤</button>
+      <form className="ai-drawer__form" onSubmit={(e) => { e.preventDefault(); void ask(txt); }}>
+        <input type="text" className="input" placeholder="Спросить по заявке…" value={txt} onChange={(e) => setTxt(e.target.value)} disabled={!id || busy} style={{ flex: 1, fontSize: '0.84rem', padding: '0.4rem 0.6rem' }} />
+        <button type="submit" className="btn btn--primary btn--sm" disabled={!id || busy || !txt.trim()}>Отправить</button>
       </form>
     </aside>
   );

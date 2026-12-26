@@ -1155,7 +1155,7 @@ def _update_review_status(db: Session, app: Application) -> None:
             ExpertReview.expert_id.in_(active_ids),
         )
     ).all()
-    if len(active_ids) < 2 or len(reviews) != len(active_ids):
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
         app.status = "in_review"
     else:
         app.status = "extra_review" if requires_extra_review(reviews) else "reviews_collected"
@@ -1464,10 +1464,10 @@ def generate_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 2 or len(reviews) < max(2, len(active_ids)):
+    if len(active_ids) < 3 or len(reviews) < max(3, len(active_ids)):
         raise HTTPException(
             status_code=400,
-            detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 2).",
+            detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
         )
 
     decision, text = assemble_conclusion_text(app, reviews, _review_formulations(db, active_only=False))
@@ -1579,7 +1579,7 @@ def approve_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 2 or len(reviews) != len(active_ids):
+    if len(active_ids) < 3 or len(reviews) != len(active_ids):
         raise HTTPException(status_code=400, detail="Кворум действующей комиссии (минимум 3 эксперта) не собран.")
 
     now = datetime.now(timezone.utc)
@@ -1677,21 +1677,48 @@ def archive_application(
     return _serialize_application_detail(db, app)
 
 
+import re as _ai_re
+import threading as _ai_threading
 import time as _ai_time
+from typing import Literal as _AiLiteral
 from app.models.models import AiTrainingExample
 from app.services.ai_adapter import chat_with_ai
 
 _AI_RATE: dict[int, list[float]] = {}
+_AI_TRAIN_RATE: dict[int, list[float]] = {}
+_AI_RATE_LOCK = _ai_threading.Lock()
 
 from pydantic import Field
 
+
+class AiHistoryMessage(BaseModel):
+    role: _AiLiteral["user", "assistant"]
+    text: str = Field(min_length=1, max_length=800)
+
+
 class AiChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1200)
-    history: list[dict] = Field(default_factory=list, max_length=6)
+    history: list[AiHistoryMessage] = Field(default_factory=list, max_length=6)
     file_id: int | None = None
 
+
 class AiTrainIn(BaseModel):
-    pattern_note: str = Field(min_length=3, max_length=600)
+    pattern_note: str = Field(min_length=3, max_length=300)
+
+
+def _check_ai_rate(bucket: dict[int, list[float]], user_id: int, limit: int, err_msg: str) -> None:
+    now = _ai_time.time()
+    with _AI_RATE_LOCK:
+        if len(bucket) > 500:
+            stale = [uid for uid, ts in bucket.items() if not ts or now - ts[-1] >= 60]
+            for uid in stale:
+                del bucket[uid]
+        hist = [t for t in bucket.get(user_id, []) if now - t < 60]
+        if len(hist) >= limit:
+            raise HTTPException(status_code=429, detail=err_msg)
+        hist.append(now)
+        bucket[user_id] = hist
+
 
 def _ai_materials(db: Session, app_id: int) -> list[ApplicationFile]:
     files = db.scalars(
@@ -1706,13 +1733,8 @@ def _ai_materials(db: Session, app_id: int) -> list[ApplicationFile]:
 
 
 @router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
-def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
-    now = _ai_time.time()
-    hist = [t for t in _AI_RATE.get(current_user.id, []) if now - t < 60]
-    if len(hist) >= 6:
-        raise HTTPException(status_code=429, detail="Не более 6 запросов к ИИ в минуту.")
-    hist.append(now)
-    _AI_RATE[current_user.id] = hist
+def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, response: Response, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    _check_ai_rate(_AI_RATE, current_user.id, 6, "Не более 6 запросов к ИИ в минуту.")
 
     if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
         raise HTTPException(status_code=403, detail="ИИ доступен только по назначенным вам заявкам.")
@@ -1729,19 +1751,30 @@ def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: 
     if not selected.extracted_text or not selected.extracted_text.strip():
         raise HTTPException(status_code=400, detail="В выбранном файле нет распознанного текста для анализа.")
     examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
-    res = chat_with_ai(selected.extracted_text, payload.message.strip(), allowed_directions=dirs, examples=examples, history=payload.history)
-    log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
+    res = chat_with_ai(
+        selected.extracted_text,
+        payload.message.strip(),
+        allowed_directions=dirs,
+        examples=examples,
+        history=[h.model_dump() for h in payload.history],
+    )
+    response.headers["Cache-Control"] = "no-store"
+    log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, resolve_client_ip(request))
     db.commit()
     return res
 
 @router.post("/{app_id}/ai-train", dependencies=[Depends(verify_csrf)])
 def api_ai_train(app_id: int, payload: AiTrainIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
+    _check_ai_rate(_AI_TRAIN_RATE, current_user.id, 5, "Не более 5 эталонов в минуту.")
     if not db.scalar(select(CommissionAssignment).where(CommissionAssignment.application_id == app_id, CommissionAssignment.expert_id == current_user.id)):
         raise HTTPException(status_code=403, detail="Обучение ИИ доступно только назначенным экспертам.")
-    db.add(AiTrainingExample(pattern_note=payload.pattern_note.strip(), created_by_id=current_user.id))
+    clean_note = _ai_re.sub(r"[\x00-\x1f\x7f]+", " ", payload.pattern_note).strip()
+    if len(clean_note) < 3:
+        raise HTTPException(status_code=400, detail="Введите корректный текст эталона.")
+    db.add(AiTrainingExample(pattern_note=clean_note, created_by_id=current_user.id))
     db.flush()
     total = len(db.scalars(select(AiTrainingExample)).all())
-    log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_id, {"route": "ai"}, request.client.host if request.client else "")
+    log_audit(db, current_user, "AI_TRAIN_EXAMPLE", "application", app_id, {"route": "ai"}, resolve_client_ip(request))
     db.commit()
     return {"ok": True, "total_examples": total}
 
@@ -1762,6 +1795,6 @@ def api_ai_context(app_id: int, request: Request, response: Response, current_us
             "text": getattr(f, "extracted_text", "") or "",
         })
     response.headers["Cache-Control"] = "no-store"
-    log_audit(db, current_user, "AI_DOC_VIEW", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
+    log_audit(db, current_user, "AI_DOC_VIEW", "application", app_obj.id, {"route": app_obj.route}, resolve_client_ip(request))
     db.commit()
     return {"id": app_obj.id, "reg_number": app_obj.reg_number, "title": app_obj.title, "direction": app_obj.direction, "files": files_out}

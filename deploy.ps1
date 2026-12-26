@@ -14,9 +14,14 @@ if (Get-Command ollama -ErrorAction SilentlyContinue) {
   if (-not ((ollama list 2>$null) -match "qwen2.5:1.5b")) { ollama pull qwen2.5:1.5b }
 }
 if (-not (Test-Path .env)) {
-  $p1 = -join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
-  $p2 = -join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
-  $sk = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+  function New-HexSecret([int]$BytesCount) {
+    $bytes = New-Object byte[] $BytesCount
+    [System.Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+    return ($bytes | ForEach-Object { $_.ToString('x2') }) -join ''
+  }
+  $p1 = New-HexSecret 16
+  $p2 = New-HexSecret 16
+  $sk = New-HexSecret 32
   $s = Get-Content .env.example -Raw
   $s = $s -replace 'POSTGRES_PASSWORD=.*', "POSTGRES_PASSWORD=$p1"
   $s = $s -replace 'POSTGRES_APP_PASSWORD=.*', "POSTGRES_APP_PASSWORD=$p2"

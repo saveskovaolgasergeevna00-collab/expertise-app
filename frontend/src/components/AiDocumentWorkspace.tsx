@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { UserInfo } from '../types/domain';
+import { SiriusLogo } from './SiriusLogo';
 
 interface Citation { snippet: string; reason: string; }
 interface ChatMsg { role: 'user' | 'assistant'; text: string; provider?: string; citations?: Citation[]; }
@@ -27,7 +28,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
     let alive = true;
     setMessages([]);
     fetch('/api/applications/' + appId + '/ai-context', { credentials: 'include' })
-      .then((r) => r.ok ? r.json() : Promise.reject())
+      .then((r) => (r.ok ? r.json() : Promise.reject()))
       .then((res) => {
         if (!alive) return;
         setTitle(res.title || ('Заявка #' + appId));
@@ -59,7 +60,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
         {parts.map((part, idx) => {
           const hit = activeCitations.find((c) => c.snippet.toLowerCase() === part.toLowerCase());
           return hit ? (
-            <mark key={idx} title={hit.reason} style={{ background: '#fef08a', borderBottom: '2px solid #eab308', padding: '1px 3px', borderRadius: 4 }}>
+            <mark key={idx} title={hit.reason} className="ai-workspace__mark">
               {part}
             </mark>
           ) : (
@@ -101,36 +102,54 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
   };
 
   return (
-    <div style={{ position: 'fixed', inset: 0, zIndex: 1300, background: '#0f172a', display: 'flex', flexDirection: 'column', height: '100vh' }}>
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '10px 16px', background: '#0f172a', color: '#fff', borderBottom: '1px solid #334155', gap: 12, flexWrap: 'wrap' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-          <strong>🤖 ИИ-чат КВЭК · Локальная модель · 152-ФЗ:</strong>
-          <span style={{ color: '#38bdf8', fontSize: 13 }}>{title}</span>
+    <div className="ai-workspace">
+      <header className="ai-workspace__topbar">
+        <div className="ai-workspace__brand">
+          <SiriusLogo className="ai-workspace__logo" />
+          <div className="ai-workspace__title-wrap">
+            <span className="ai-workspace__title">{title || `Заявка #${appId}`}</span>
+            <span className="ai-workspace__subtitle">ИИ-помощник КВЭК · Локальный контур · 152-ФЗ</span>
+          </div>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 10, fontSize: 12 }}>
+        <div className="ai-workspace__controls">
           <span>Ширина документа: {splitPct}%</span>
-          <input type="range" min={30} max={75} value={splitPct} onChange={(e) => setSplitPct(Number(e.target.value))} style={{ width: 110 }} />
-          <button type="button" className="btn btn--secondary btn--sm" onClick={() => { setMessages([]); onClose(); }}>Свернуть ✕</button>
+          <input
+            type="range"
+            className="ai-workspace__range"
+            min={30}
+            max={75}
+            value={splitPct}
+            onChange={(e) => setSplitPct(Number(e.target.value))}
+          />
+          <button type="button" className="btn btn--secondary btn--sm" onClick={() => { setMessages([]); onClose(); }}>
+            Закрыть
+          </button>
         </div>
-      </div>
+      </header>
 
-      <div style={{ flex: 1, display: 'flex', minHeight: 0, overflow: 'hidden' }}>
-        <div style={{ width: splitPct + '%', display: 'flex', flexDirection: 'column', background: '#ffffff', borderRight: '3px solid #cbd5e1' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      <div className="ai-workspace__body">
+        <section className="ai-workspace__doc-pane" style={{ width: splitPct + '%' }}>
+          <div className="ai-workspace__subbar">
+            <div className="ai-workspace__tabs">
               {files.map((f, i) => (
-                <button key={f.id} type="button" className={'btn btn--sm ' + (i === selectedFileIdx ? 'btn--primary' : 'btn--secondary')} disabled={busy} onClick={() => {
-                  if (i !== selectedFileIdx) {
-                    setSelectedFileIdx(i);
-                    setMessages([]);
-                    setInput('');
-                  }
-                }}>
-                  📄 {f.original_name}
+                <button
+                  key={f.id}
+                  type="button"
+                  className={'btn btn--sm ' + (i === selectedFileIdx ? 'btn--primary' : 'btn--secondary')}
+                  disabled={busy}
+                  onClick={() => {
+                    if (i !== selectedFileIdx) {
+                      setSelectedFileIdx(i);
+                      setMessages([]);
+                      setInput('');
+                    }
+                  }}
+                >
+                  {f.original_name}
                 </button>
               ))}
             </div>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12 }}>
+            <div className="ai-workspace__zoom">
               <span>Масштаб текста:</span>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => setDocZoom((z) => Math.max(75, z - 10))}>A−</button>
               <strong>{docZoom}%</strong>
@@ -138,18 +157,24 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
             </div>
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 20, fontSize: (14 * docZoom) / 100 + 'px', userSelect: 'none' }}>
-            <div style={{ position: 'sticky', top: 0, textAlign: 'right', fontSize: 11, color: 'rgba(15,23,42,0.35)', pointerEvents: 'none', marginBottom: 8 }}>
-              🔒 Защищённый просмотр · {user.full_name} ({user.login}) · 152-ФЗ
+          <div
+            className="ai-workspace__doc-scroll"
+            onCopy={(e) => e.preventDefault()}
+            onCut={(e) => e.preventDefault()}
+            onContextMenu={(e) => e.preventDefault()}
+            style={{ fontSize: (14 * docZoom) / 100 + 'px' }}
+          >
+            <div className="ai-workspace__watermark">
+              Защищённый просмотр · {user.full_name} ({user.login}) · 152-ФЗ
             </div>
             {renderedDoc}
           </div>
-        </div>
+        </section>
 
-        <div style={{ width: (100 - splitPct) + '%', display: 'flex', flexDirection: 'column', background: '#f8fafc' }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', background: '#e0f2fe', borderBottom: '1px solid #bae6fd', fontSize: 12 }}>
-            <span style={{ fontWeight: 700, color: '#0369a1' }}>💬 Диалог с ИИ КВЭК (память по документу)</span>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+        <section className="ai-workspace__chat-pane" style={{ width: (100 - splitPct) + '%' }}>
+          <div className="ai-workspace__subbar">
+            <strong>Диалог с ИИ-помощником КВЭК</strong>
+            <div className="ai-workspace__zoom">
               <span>Шрифт:</span>
               <button type="button" className="btn btn--secondary btn--sm" onClick={() => setChatZoom((z) => Math.max(80, z - 10))}>−</button>
               <strong>{chatZoom}%</strong>
@@ -157,42 +182,65 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
             </div>
           </div>
 
-          <div style={{ flex: 1, overflowY: 'auto', padding: 14, display: 'flex', flexDirection: 'column', gap: 10, fontSize: (13 * chatZoom) / 100 + 'px' }}>
+          <div className="ai-workspace__chat-scroll" style={{ fontSize: (13.5 * chatZoom) / 100 + 'px' }}>
             {messages.length === 0 && (
-              <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 10, padding: 12 }}>
-                <p style={{ margin: '0 0 8px' }}>Документ открыт слева. Нажмите кнопку ниже, чтобы ИИ проверил материал по пунктам <b>А–Ж</b> и подсветил ключевые фрагменты в тексте:</p>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn btn--primary btn--sm" disabled={!activeFile} onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}>
-                    ✨ Проверить А–Ж
+              <div className="ai-workspace__welcome">
+                <p style={{ margin: 0 }}>
+                  Документ открыт слева. Запустите проверку по критериям <b>А–Ж</b> или задайте вопрос по тексту:
+                </p>
+                <div className="ai-workspace__actions">
+                  <button
+                    type="button"
+                    className="btn btn--primary btn--sm"
+                    disabled={!activeFile}
+                    onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}
+                  >
+                    Проверить по А–Ж
                   </button>
-                  <button type="button" className="btn btn--secondary btn--sm" disabled={!activeFile} onClick={() => void send('Проверь текст на признаки гостайны, ДСП, списков ФСТЭК и двойного назначения.')}>
-                    ⚠️ Риски ФСТЭК
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    disabled={!activeFile}
+                    onClick={() => void send('Проверь текст на признаки гостайны, ДСП, списков ФСТЭК и двойного назначения.')}
+                  >
+                    Риски ФСТЭК
                   </button>
-                  <button type="button" className="btn btn--secondary btn--sm" onClick={async () => {
-                    const note = window.prompt('Введите обезличенный эталон вывода КВЭК для дообучения ИИ (без ФИО и закрытых данных):');
-                    if (!note || note.trim().length < 4) return;
-                    const csrf = document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-                    const r = await fetch('/api/applications/' + appId + '/ai-train', {
-                      method: 'POST', credentials: 'include',
-                      headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-                      body: JSON.stringify({ pattern_note: note.trim() }),
-                    });
-                    if (r.ok) alert('Эталон сохранён в базу знаний КВЭК!');
-                  }}>
-                    🎓 Дообучить
+                  <button
+                    type="button"
+                    className="btn btn--secondary btn--sm"
+                    onClick={async () => {
+                      const note = window.prompt('Введите обезличенный эталон вывода КВЭК для дообучения ИИ (без ФИО и закрытых данных):');
+                      if (!note || note.trim().length < 4) return;
+                      const csrf = document.cookie.split('; ').find((r) => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
+                      const r = await fetch('/api/applications/' + appId + '/ai-train', {
+                        method: 'POST',
+                        credentials: 'include',
+                        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
+                        body: JSON.stringify({ pattern_note: note.trim() }),
+                      });
+                      if (r.ok) alert('Эталон сохранён в базу знаний КВЭК.');
+                    }}
+                  >
+                    Добавить эталон
                   </button>
                 </div>
               </div>
             )}
+
             {messages.map((m, i) => (
-              <div key={i} style={{ alignSelf: m.role === 'user' ? 'flex-end' : 'stretch', background: m.role === 'user' ? '#0284c7' : '#fff', color: m.role === 'user' ? '#fff' : '#0f172a', border: m.role === 'user' ? 'none' : '1px solid #cbd5e1', borderRadius: 10, padding: 10, whiteSpace: 'pre-wrap' }}>
-                {m.provider && <div style={{ fontSize: 11, color: '#0369a1', fontWeight: 700, marginBottom: 4 }}>{m.provider}</div>}
+              <div key={i} className={'ai-msg ' + (m.role === 'user' ? 'ai-msg--user' : 'ai-msg--assistant')}>
+                {m.provider && <div className="ai-msg__provider">{m.provider}</div>}
                 {m.text}
                 {m.citations && m.citations.length > 0 && (
-                  <div style={{ marginTop: 8, paddingTop: 6, borderTop: '1px dashed #cbd5e1', fontSize: 11.5 }}>
-                    <strong>📌 Подсвечено в документе:</strong>
+                  <div
+                    className="ai-msg__citations"
+                    onCopy={(e) => e.preventDefault()}
+                    onCut={(e) => e.preventDefault()}
+                    onContextMenu={(e) => e.preventDefault()}
+                  >
+                    <strong>Выделено в документе:</strong>
                     {m.citations.map((c, ci) => (
-                      <div key={ci} style={{ background: '#fef9c3', padding: '4px 6px', borderRadius: 6, marginTop: 4 }}>
+                      <div key={ci} className="ai-msg__citation">
                         <b>{c.reason}:</b> «{c.snippet}»
                       </div>
                     ))}
@@ -200,19 +248,27 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
                 )}
               </div>
             ))}
-            {busy && <div style={{ fontSize: 12, color: '#64748b' }}>⏳ ИИ анализирует документ и ищет подтверждающие фрагменты...</div>}
+            {busy && <div className="muted-sm">Анализирую документ и подбираю фрагменты…</div>}
           </div>
 
-          <div style={{ padding: 10, borderTop: '1px solid #cbd5e1', background: '#fff', display: 'flex', flexDirection: 'column', gap: 8 }}>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input value={input} onChange={(e) => setInput(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void send()} placeholder="Уточнить по документу (память диалога активна)..." style={{ flex: 1, padding: '7px 10px', borderRadius: 8, border: '1px solid #cbd5e1' }} />
-              <button type="button" className="btn btn--primary btn--sm" onClick={() => void send()} disabled={busy}>➤</button>
+          <div className="ai-workspace__composer">
+            <div className="ai-workspace__input-row">
+              <input
+                className="input"
+                value={input}
+                onChange={(e) => setInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && void send()}
+                placeholder="Уточнить по документу…"
+              />
+              <button type="button" className="btn btn--primary btn--sm" onClick={() => void send()} disabled={busy || !input.trim()}>
+                Отправить
+              </button>
             </div>
-            <button type="button" className="btn btn--primary" style={{ width: '100%', background: '#15803d', borderColor: '#15803d', fontWeight: 700 }} onClick={handleFinish}>
-              ✅ Завершить ИИ-анализ и перейти к заключению КВЭК
+            <button type="button" className="btn btn--primary ai-workspace__footer-btn" onClick={handleFinish}>
+              Завершить анализ и перейти к заключению КВЭК
             </button>
           </div>
-        </div>
+        </section>
       </div>
     </div>
   );

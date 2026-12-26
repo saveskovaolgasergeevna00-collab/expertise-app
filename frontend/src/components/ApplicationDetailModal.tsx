@@ -347,7 +347,7 @@ export function ApplicationDetailModal({
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
             {isAssignedToMe && (
               <button type="button" className="btn btn--primary btn--sm" style={{ alignSelf: 'flex-start' }} onClick={() => setAiSplitOpen(true)}>
-                🤖 Совмещённый просмотр документа + ИИ
+                Просмотр документа с ИИ-помощником
               </button>
             )}
             <span className="muted-sm">
