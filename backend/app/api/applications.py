@@ -1679,10 +1679,23 @@ from pydantic import Field
 
 class AiChatIn(BaseModel):
     message: str = Field(min_length=1, max_length=1200)
-    history: list[dict] = Field(default_factory=list)
+    history: list[dict] = Field(default_factory=list, max_length=6)
+    file_id: int | None = None
 
 class AiTrainIn(BaseModel):
     pattern_note: str = Field(min_length=3, max_length=600)
+
+def _ai_materials(db: Session, app_id: int) -> list[ApplicationFile]:
+    files = db.scalars(
+        select(ApplicationFile)
+        .where(ApplicationFile.application_id == app_id, ApplicationFile.file_kind.in_(("material", "abstract_ru")))
+        .order_by(ApplicationFile.version.desc(), ApplicationFile.id.desc())
+    ).all()
+    latest = {}
+    for file in files:
+        latest.setdefault(file.file_kind, file)
+    return [latest[kind] for kind in ("material", "abstract_ru") if kind in latest]
+
 
 @router.post("/{app_id}/ai-chat", dependencies=[Depends(verify_csrf)])
 def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: User = Depends(require_roles("expert", "chair")), db: Session = Depends(get_db)):
@@ -1701,9 +1714,14 @@ def api_ai_chat(app_id: int, payload: AiChatIn, request: Request, current_user: 
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
 
     dirs = [d.name for d in db.scalars(select(DirectoryItem).where(DirectoryItem.category == "direction", DirectoryItem.is_active == True)).all()]
-    parts = [f"Название: {app_obj.title}. Направление: {app_obj.direction}."] + [f.extracted_text[:2500] for f in app_obj.files if getattr(f, "extracted_text", None)]
+    files = _ai_materials(db, app_id)
+    selected = next((f for f in files if payload.file_id is None or f.id == payload.file_id), None)
+    if not selected:
+        raise HTTPException(status_code=404, detail="Материал заявки не найден или заменён новой версией.")
+    if not selected.extracted_text or not selected.extracted_text.strip():
+        raise HTTPException(status_code=400, detail="В выбранном файле нет распознанного текста для анализа.")
     examples = [e.pattern_note for e in db.scalars(select(AiTrainingExample)).all()]
-    res = chat_with_ai("\n".join(parts), payload.message.strip(), allowed_directions=dirs, examples=examples, history=payload.history)
+    res = chat_with_ai(selected.extracted_text, payload.message.strip(), allowed_directions=dirs, examples=examples, history=payload.history)
     log_audit(db, current_user, "AI_CHAT_QUERY", "application", app_obj.id, {"route": app_obj.route}, request.client.host if request.client else "")
     db.commit()
     return res
@@ -1728,7 +1746,7 @@ def api_ai_context(app_id: int, request: Request, response: Response, current_us
     if not app_obj:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     files_out = []
-    for f in app_obj.files:
+    for f in _ai_materials(db, app_id):
         files_out.append({
             "id": f.id,
             "file_kind": f.file_kind,

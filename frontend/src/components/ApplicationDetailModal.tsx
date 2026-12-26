@@ -1,25 +1,3 @@
-
-const deleteAppFile = async (appId: number, fileId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/files/${fileId}`, {
-    method: 'DELETE',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Не удалось удалить файл');
-  return res.json();
-};
-
-const runAiRiskCheck = async (appId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/ai-check`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Ошибка ИИ-анализа');
-  return res.json();
-};
 import { useEffect, useState } from 'react';
 import {
   acceptApplication,
@@ -127,7 +105,6 @@ export function ApplicationDetailModal({
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [aiSplitOpen, setAiSplitOpen] = useState(false);
-  const [aiAutoOpened, setAiAutoOpened] = useState(false);
 
   const [previewData, setPreviewData] = useState<{
     fileId: number;
