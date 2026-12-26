@@ -33,16 +33,19 @@ def _extract_citations(doc_text: str, reply_text: str) -> list[dict]:
     scored = []
     for s in sents:
         sl = s.lower()
-        reason = "Подтверждение открытого характера (п. А–Б)"
+        reason = "Фрагмент по теме ответа"
         score = 0
+        start = 0
         for lbl, words in RULES:
-            if any(w in sl for w in words):
-                reason = lbl
+            matched = next((w for w in words if w in sl), None)
+            if matched:
+                reason = f"{lbl} — найдено «{matched}»"
+                start = max(0, sl.index(matched) - 60)
                 score += 10
         overlap = sum(1 for w in ans_words if w in sl)
         score += overlap
         if score > 0:
-            scored.append((score, s[:220], reason))
+            scored.append((score, s[start:start + 220], reason))
     scored.sort(key=lambda x: x[0], reverse=True)
     out, seen = [], set()
     for _, snip, rsn in scored:
@@ -51,8 +54,6 @@ def _extract_citations(doc_text: str, reply_text: str) -> list[dict]:
             out.append({"snippet": snip, "reason": rsn})
         if len(out) >= 4:
             break
-    if not out and sents:
-        out.append({"snippet": sents[0][:220], "reason": "Ключевой фрагмент аннотации / заголовка"})
     return out
 
 def chat_with_ai(app_context: str, user_message: str, allowed_directions: list[str] | None = None, examples: list[str] | None = None, history: list[dict] | None = None) -> dict:
@@ -96,12 +97,12 @@ def chat_with_ai(app_context: str, user_message: str, allowed_directions: list[s
                 ans = "🚨 ВНИМАНИЕ (152-ФЗ / Закон о гостайне): обнаружены маркеры закрытых сведений (Пункт В). Прекратите работу в открытом контуре и передайте материал в РСП!\n\n" + ans
             return {"provider": f"🟢 Локальная ИИ {AI_MODEL} ({mode} · {prof['cpus']} CPU / {prof['ram']} МБ)", "reply": ans, "citations": _extract_citations(app_context, ans), "is_real_llm": True}
     except Exception:
-        low = (app_context + " " + user_message).lower()
+        low = app_context.lower()
         hits = [f"• {lbl}: найдены маркеры ({', '.join(m)})." for lbl, w in RULES if (m := [x for x in w if x in low])]
         if not hits:
-            hits.append("• Пункты А, Б: стоп-маркеров гостайны, списков ФСТЭК и ИС в тексте заявки не выявлено.")
+            hits.append("В тексте не найдены ключевые слова из списка проверки. Оцените материал самостоятельно.")
         ans = "\n".join(hits)
-        return {"provider": f"🟡 Офлайн-движок КВЭК ({prof['ram']} МБ ОЗУ)", "reply": ans, "citations": _extract_citations(app_context, ans), "is_real_llm": False}
+        return {"provider": f"🟡 Офлайн-движок КВЭК ({prof['ram']} МБ ОЗУ)", "reply": ans, "citations": _extract_citations(app_context, ""), "is_real_llm": False}
     finally:
         _SEM.release()
 

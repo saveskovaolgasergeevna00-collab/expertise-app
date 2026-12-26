@@ -10,9 +10,9 @@ import {
   fetchDirectories,
   fetchExperts,
   getAuditExportUrl,
-  toggleDirectoryEntry,
+  updateDirectoryEntry,
   updateAdminUser,
-  updateExpertStatus,
+  updateExpertProfile,
 } from '../api/applications';
 import { ConfirmDialog } from '../components/ConfirmDialog';
 import { StatusBadge } from '../components/StatusBadge';
@@ -43,6 +43,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [userSearch, setUserSearch] = useState('');
   const [roleFilter, setRoleFilter] = useState('');
   const [experts, setExperts] = useState<ExpertRegistryItem[]>([]);
+  const [savingExpert, setSavingExpert] = useState(false);
   const [adminApps, setAdminApps] = useState<AdminApplicationItem[]>([]);
   const [appSearch, setAppSearch] = useState('');
   const [appStatusFilter, setAppStatusFilter] = useState('');
@@ -72,6 +73,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [dirCat, setDirCat] = useState('direction');
   const [dirCode, setDirCode] = useState('');
   const [dirName, setDirName] = useState('');
+  const [editingDir, setEditingDir] = useState<DirectoryItemInfo | null>(null);
+  const [dirSetting, setDirSetting] = useState('');
 
   const loadTab = useCallback(async () => {
     setError(null);
@@ -90,11 +93,15 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
       } else if (tab === 'directories') {
         setDirectories(await fetchDirectories());
       } else {
-        const res = await fetchAuditLog({
-          role: auditRoleFilter || undefined,
-          action: auditActionFilter || undefined,
-          user_login: auditUserFilter || undefined,
-        });
+        const [res, registry] = await Promise.all([
+          fetchAuditLog({
+            role: auditRoleFilter || undefined,
+            action: auditActionFilter || undefined,
+            user_login: auditUserFilter || undefined,
+          }),
+          fetchExperts(),
+        ]);
+        setExperts(registry);
         setAuditItems(res.items);
         setChainValid(res.chain_valid);
       }
@@ -102,6 +109,42 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки раздела');
     }
   }, [tab, userSearch, roleFilter, appSearch, appStatusFilter, auditRoleFilter, auditActionFilter, auditUserFilter]);
+
+  const saveExpert = async (userId: number, changes: Parameters<typeof updateExpertProfile>[1]) => {
+    setSavingExpert(true);
+    setError(null);
+    try {
+      await updateExpertProfile(userId, changes);
+      await loadTab();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ошибка обновления профиля эксперта');
+    } finally {
+      setSavingExpert(false);
+    }
+  };
+
+  const expertName = (id: number) => {
+    if (!id) return 'Без замещающего';
+    return experts.find((exp) => exp.user_id === id)?.full_name || 'Эксперт №' + id;
+  };
+
+  const expertAuditDetails = (item: AuditLogEntry) => {
+    const { status, previous_status, deputy_user_id, previous_deputy_user_id } = item.details;
+    if (item.action !== 'ADMIN_UPDATE_EXPERT' && item.action !== 'UPDATE_PROFILE') return null;
+    if (typeof status !== 'string') return null;
+    const changes = [expertName(Number(item.entity_id))];
+    if (typeof previous_status === 'string' && previous_status !== status) {
+      changes.push((EXPERT_STATUS_LABELS[previous_status] || previous_status) + ' → ' + (EXPERT_STATUS_LABELS[status] || status));
+    } else {
+      changes.push(EXPERT_STATUS_LABELS[status] || status);
+    }
+    if (typeof deputy_user_id === 'number') {
+      const current = expertName(deputy_user_id);
+      const previous = expertName(Number(previous_deputy_user_id));
+      changes.push('Замещающий: ' + (previous === current ? current : previous + ' → ' + current));
+    }
+    return <div className="muted-sm">{changes.join(' · ')}</div>;
+  };
 
   useEffect(() => {
     void loadTab();
@@ -130,18 +173,51 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
     }
   };
 
-  const handleCreateDir = async (e: FormEvent) => {
+  const editDirectory = (item: DirectoryItemInfo) => {
+    setEditingDir(item);
+    setDirCat(item.category);
+    setDirCode(item.code);
+    setDirName(item.name);
+    let meta;
+    try {
+      meta = JSON.parse(item.meta_json) || {};
+    } catch {
+      setError('Не удалось прочитать настройки записи справочника.');
+      clearDirectory();
+      return;
+    }
+    setDirSetting(item.category === 'commission_config' ? String(meta.value ?? 3) : meta.heading ?? '');
+  };
+
+  const clearDirectory = () => {
+    setEditingDir(null);
+    setDirCat('direction');
+    setDirCode('');
+    setDirName('');
+    setDirSetting('');
+  };
+
+  const handleSaveDir = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfoMsg(null);
     try {
-      await createDirectoryEntry({ category: dirCat, code: dirCode, name: dirName });
-      setDirCode('');
-      setDirName('');
-      setInfoMsg('Запись добавлена в справочник.');
+      if (editingDir) {
+        const meta = JSON.parse(editingDir.meta_json);
+        if (dirCat === 'commission_config') meta.value = Number(dirSetting);
+        if (dirCat === 'doc_template') {
+          if (dirSetting.trim()) meta.heading = dirSetting.trim();
+          else delete meta.heading;
+        }
+        await updateDirectoryEntry(editingDir.id, { name: dirName, meta_json: JSON.stringify(meta) });
+      } else {
+        await createDirectoryEntry({ category: dirCat, code: dirCode, name: dirName });
+      }
+      clearDirectory();
+      setInfoMsg('Запись сохранена.');
       void loadTab();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка добавления записи');
+      setError(err instanceof Error ? err.message : 'Ошибка сохранения записи');
     }
   };
 
@@ -328,9 +404,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.routes}
                     title="Маршруты"
-                    onChange={(e) =>
-                      void updateExpertStatus(exp.user_id, exp.status, exp.deputy_user_id, e.target.value).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, { routes: e.target.value })}
                   >
                     <option value="A">Маршрут А</option>
                     <option value="B">Маршрут Б</option>
@@ -340,18 +415,18 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.deputy_user_id ?? ''}
                     title="Замещающий эксперт"
-                    onChange={(e) =>
-                      void updateExpertStatus(
-                        exp.user_id,
-                        exp.status,
-                        e.target.value ? Number(e.target.value) : 0,
-                        exp.routes
-                      ).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, {
+                      deputy_user_id: e.target.value ? Number(e.target.value) : null,
+                    })}
                   >
                     <option value="">Без замещающего</option>
                     {experts
-                      .filter((other) => other.user_id !== exp.user_id)
+                      .filter((other) => other.user_id !== exp.user_id && (
+                        other.user_id === exp.deputy_user_id ||
+                        (other.is_active && other.status === 'available' && other.is_chair === exp.is_chair &&
+                          other.routes.split(',').some((route) => exp.routes.split(',').includes(route)))
+                      ))
                       .map((other) => (
                         <option key={other.user_id} value={other.user_id}>
                           Зам: {other.full_name}
@@ -362,9 +437,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     className="input input--sm"
                     value={exp.status}
                     title="Статус доступности"
-                    onChange={(e) =>
-                      void updateExpertStatus(exp.user_id, e.target.value, exp.deputy_user_id, exp.routes).then(() => loadTab())
-                    }
+                    disabled={savingExpert}
+                    onChange={(e) => void saveExpert(exp.user_id, { status: e.target.value })}
                   >
                     {Object.entries(EXPERT_STATUS_LABELS).map(([k, v]) => (
                       <option key={k} value={k}>{v}</option>
@@ -379,7 +453,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
         {tab === 'applications' && (
           <div>
             <p className="muted-sm" style={{ marginTop: 0 }}>
-              Отображаются только метаданные заявок (без доступа к текстам материалов, файлам и мнениям экспертов). Удаление безвозвратно стирает заявку и приложенные файлы.
+              Доступны только сведения о заявках. При переносе в архив файлы, назначения и заключения сохраняются.
             </p>
             <div className="filters-bar">
               <input
@@ -417,25 +491,27 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     </div>
                     <div className="file-list__actions">
                       <StatusBadge status={app.status} />
-                      <button
-                        type="button"
-                        className="btn btn--danger btn--sm"
-                        onClick={() =>
-                          setConfirmState({
-                            title: 'Удалить заявку безвозвратно?',
-                            message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) и все приложенные к ней файлы, назначения и заключения будут полностью удалены.`,
-                            confirmLabel: 'Удалить заявку',
-                            danger: true,
-                            onConfirm: async () => {
-                              await deleteAdminApplication(app.id);
-                              setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} удалена.`);
-                              await loadTab();
-                            },
-                          })
-                        }
-                      >
-                        Удалить
-                      </button>
+                      {['draft', 'withdrawn', 'approved', 'rejected'].includes(app.status) && (
+                        <button
+                          type="button"
+                          className="btn btn--danger btn--sm"
+                          onClick={() =>
+                            setConfirmState({
+                              title: 'Перенести заявку в архив?',
+                              message: `Заявка «${app.title}» (${app.reg_number || `#${app.id}`}) перейдёт в архив вместе с файлами, назначениями и заключениями.`,
+                              confirmLabel: 'Перенести в архив',
+                              danger: true,
+                              onConfirm: async () => {
+                                await deleteAdminApplication(app.id);
+                                setInfoMsg(`Заявка ${app.reg_number || `#${app.id}`} перенесена в архив.`);
+                                await loadTab();
+                              },
+                            })
+                          }
+                        >
+                          Перенести в архив
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}
@@ -446,15 +522,26 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
 
         {tab === 'directories' && (
           <div>
-            <form onSubmit={handleCreateDir} className="filters-bar">
-              <select className="input" value={dirCat} onChange={(e) => setDirCat(e.target.value)}>
-                {Object.entries(DIR_CATEGORY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v}</option>
-                ))}
+            <form onSubmit={handleSaveDir} className="filters-bar">
+              <select className="input" value={dirCat} disabled={Boolean(editingDir)} onChange={(e) => setDirCat(e.target.value)}>
+                {Object.entries(DIR_CATEGORY_LABELS)
+                  .filter(([key]) => editingDir || ['direction', 'material_type', 'return_reason'].includes(key))
+                  .map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
               </select>
-              <input className="input" placeholder="Код" value={dirCode} onChange={(e) => setDirCode(e.target.value)} />
+              <input className="input" placeholder="Код" disabled={Boolean(editingDir)} value={dirCode} onChange={(e) => setDirCode(e.target.value)} />
               <input className="input" placeholder="Название / формулировка" value={dirName} onChange={(e) => setDirName(e.target.value)} />
-              <button type="submit" className="btn btn--primary btn--sm">Добавить</button>
+              {editingDir && dirCat === 'commission_config' && (
+                <input className="input" type="number" min={3} required aria-label="Минимум участников"
+                  value={dirSetting} onChange={(e) => setDirSetting(e.target.value)} />
+              )}
+              {editingDir && dirCat === 'doc_template' && (
+                <input className="input" placeholder="Заголовок документа" maxLength={120}
+                  value={dirSetting} onChange={(e) => setDirSetting(e.target.value)} />
+              )}
+              <button type="submit" className="btn btn--primary btn--sm">{editingDir ? 'Сохранить' : 'Добавить'}</button>
+              {editingDir && <button type="button" className="btn btn--secondary btn--sm" onClick={clearDirectory}>Отмена</button>}
             </form>
 
             <div className="table-list">
@@ -464,11 +551,16 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     <div className="table-row__title">{d.name}</div>
                     <div className="muted-sm">{DIR_CATEGORY_LABELS[d.category] || d.category} · {d.code}</div>
                   </div>
+                  <button type="button" className="btn btn--secondary btn--sm" onClick={() => editDirectory(d)}>
+                    Изменить
+                  </button>
                   <button
                     type="button"
                     className="btn btn--secondary btn--sm"
                     onClick={() =>
-                      void toggleDirectoryEntry(d.id, !d.is_active).then(() => loadTab())
+                      void updateDirectoryEntry(d.id, { is_active: !d.is_active })
+                        .then(loadTab)
+                        .catch((err) => setError(err.message))
                     }
                   >
                     {d.is_active ? 'Активен' : 'Отключен'}
@@ -519,6 +611,7 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     <div className="table-row__title">
                       {item.action} · {item.entity_type} {item.entity_id ? `#${item.entity_id}` : ''}
                     </div>
+                    {expertAuditDetails(item)}
                     <div className="muted-sm">
                       {new Date(item.timestamp).toLocaleString('ru-RU')} · {item.user_login} ({item.user_role}) · Хеш: {item.entry_hash}
                     </div>

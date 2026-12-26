@@ -1,25 +1,3 @@
-
-const deleteAppFile = async (appId: number, fileId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/files/${fileId}`, {
-    method: 'DELETE',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Не удалось удалить файл');
-  return res.json();
-};
-
-const runAiRiskCheck = async (appId: number) => {
-  const csrf = document.cookie.split('; ').find(r => r.startsWith('sirius_csrf='))?.split('=')[1] || '';
-  const res = await fetch(`/api/applications/${appId}/ai-check`, {
-    method: 'POST',
-    credentials: 'include',
-    headers: { 'X-CSRF-Token': csrf },
-  });
-  if (!res.ok) throw new Error('Ошибка ИИ-анализа');
-  return res.json();
-};
 import { useEffect, useState } from 'react';
 import {
   acceptApplication,
@@ -64,6 +42,13 @@ const FILE_KIND_LABELS: Record<string, string> = {
   author_ref_generated: 'Авторская справка (Приложение № 1)',
   conclusion_pdf: 'Экспертное заключение (PDF)',
   conclusion_docx: 'Экспертное заключение (DOCX)',
+};
+
+const CONCLUSION_DECISIONS: Record<string, string> = {
+  approved: 'Комиссия рекомендует разрешить публикацию',
+  rejected: 'Открытая публикация запрещена',
+  extra_review: 'Требуется дополнительная экспертиза',
+  returned: 'Материал нужно вернуть автору на доработку',
 };
 
 const WORKFLOW_STAGES: Array<{ key: string; label: string }> = [
@@ -120,7 +105,6 @@ export function ApplicationDetailModal({
   const [error, setError] = useState<string | null>(null);
   const [infoMsg, setInfoMsg] = useState<string | null>(null);
   const [aiSplitOpen, setAiSplitOpen] = useState(false);
-  const [aiAutoOpened, setAiAutoOpened] = useState(false);
 
   const [previewData, setPreviewData] = useState<{
     fileId: number;
@@ -147,11 +131,17 @@ export function ApplicationDetailModal({
   const [editPubDate, setEditPubDate] = useState('');
   const [editPubPlace, setEditPubPlace] = useState('');
   const [editCoauthors, setEditCoauthors] = useState('');
+  const [editEditors, setEditEditors] = useState('');
+  const [editSupervisor, setEditSupervisor] = useState('');
 
   // Expert controls
   const [checkboxes, setCheckboxes] = useState<string[]>(['А', 'Б']);
+  const [formulas, setFormulas] = useState(CHECKBOX_OPTIONS);
   const [motivatedOpinion, setMotivatedOpinion] = useState('');
-  const [decision, setDecision] = useState('approve');
+  const decision = checkboxes.includes('В') ? 'reject'
+    : checkboxes.includes('Д') ? 'extra_review'
+    : checkboxes.includes('Ж') ? 'return_to_author'
+    : 'approve';
 
   // Author re-upload
   const [extraFile, setExtraFile] = useState<File | null>(null);
@@ -168,17 +158,17 @@ export function ApplicationDetailModal({
       setEditPubDate(data.publication_date);
       setEditPubPlace(data.publication_place);
       setEditCoauthors(data.coauthors.join(', '));
+      setEditEditors(data.editors.join(', '));
+      setEditSupervisor(data.supervisor_name || '');
       setReviewDeadline(data.review_deadline || '');
       setSelectedExpertIds(data.commission.map((c) => c.expert_id));
       const myRev = data.reviews.find((r) => r.expert_id === user.id);
       if (myRev) {
         setCheckboxes(myRev.checkboxes);
         setMotivatedOpinion(myRev.motivated_opinion);
-        setDecision(myRev.decision);
       } else {
         setCheckboxes(['А', 'Б']);
         setMotivatedOpinion('');
-        setDecision('approve');
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Ошибка загрузки карточки');
@@ -205,6 +195,20 @@ export function ApplicationDetailModal({
           if (active.length > 0) setReturnReason(active[0].name);
         })
         .catch(() => setReturnReasons([]));
+    }
+
+    if (user.role === 'expert' || user.role === 'chair') {
+      fetchDirectories('checkbox_formula')
+        .then((items) => {
+          const options = CHECKBOX_OPTIONS.flatMap((opt) => {
+            const item = items.find((entry) => entry.code === opt.code);
+            if (!item) return [opt];
+            return item.is_active ? [{ code: item.code, label: item.name }] : [];
+          });
+          setFormulas(options);
+          setCheckboxes((codes) => codes.filter((code) => options.some((opt) => opt.code === code)));
+        })
+        .catch(() => setError('Не удалось загрузить формулировки экспертизы.'));
     }
 
     fetchDirectories('direction')
@@ -237,7 +241,7 @@ export function ApplicationDetailModal({
       const isExpertManuscript =
         isExpertOrChair &&
         (res.file_kind === 'material' || res.file_kind === 'abstract_ru');
-      const isProtected = Boolean(res.protected || isExpertManuscript);
+      const isProtected = res.protected ?? isExpertManuscript;
       setPreviewData({
         fileId,
         filename: res.original_filename,
@@ -264,7 +268,7 @@ export function ApplicationDetailModal({
         app.id,
         applyNow,
         reviewDeadline || undefined,
-        selectedDirection || undefined
+        app.status === 'accepted' ? selectedDirection || undefined : undefined
       );
       setRouteNotes(res.suggestion.notes);
       setSelectedExpertIds(res.suggestion.members.map((m) => m.expert_id));
@@ -286,30 +290,43 @@ export function ApplicationDetailModal({
     );
   };
 
+  const hasFormula = (code: string) => formulas.some((opt) => opt.code === code);
   const toggleCheckbox = (code: string) => {
-    setCheckboxes((prev) => {
-      const exists = prev.includes(code);
-      let next = exists ? prev.filter((c) => c !== code) : [...prev, code];
-
-      // Взаимоисключающие формулировки по ТЗ
-      if (!exists) {
-        if (code === 'А') next = next.filter((c) => c !== 'В');
-        if (code === 'В') {
-          next = next.filter((c) => c !== 'А');
-          setDecision('reject');
-        }
-        if (code === 'Б') next = next.filter((c) => c !== 'Г' && c !== 'Д');
-        if (code === 'Г' || code === 'Д') next = next.filter((c) => c !== 'Б');
-        if (code === 'Д') setDecision('extra_review');
-        if (code === 'Ж') setDecision('return_to_author');
-      }
-      return next;
-    });
+    if (checkboxes.includes(code)) {
+      setCheckboxes(checkboxes.filter((item) => item !== code));
+      return;
+    }
+    const excluded: Record<string, string[]> = {
+      А: ['В'],
+      Б: ['Г', 'Д'],
+      В: ['А', 'Д', 'Ж'],
+      Г: ['Б'],
+      Д: ['Б', 'В', 'Ж'],
+      Ж: ['В', 'Д'],
+    };
+    setCheckboxes([...checkboxes.filter((item) => !excluded[code]?.includes(item)), code]);
   };
 
-  const isExpertOrChair = user.role === 'expert' || user.role === 'chair';
-  const isAssignedToMe = Boolean(app && isExpertOrChair && app.author_id !== user.id);
+  const changeDecision = (value: string) => {
+    const codes: Record<string, string> = { reject: 'В', extra_review: 'Д', return_to_author: 'Ж' };
+    const code = codes[value];
+    if (code) {
+      toggleCheckbox(code);
+      return;
+    }
+    const remaining = checkboxes.filter((item) => !['В', 'Д', 'Ж'].includes(item));
+    setCheckboxes(remaining.length ? remaining : ['А', 'Б'].filter(hasFormula));
+  };
 
+  const isOwnApplication = app?.author_id === user.id;
+  const isExpertOrChair = !isOwnApplication && (user.role === 'expert' || user.role === 'chair');
+  const canChangeDirection = app?.status === 'pending' || app?.status === 'accepted';
+  const canAssignCommission = app?.status === 'accepted' || app?.status === 'in_review' || app?.status === 'extra_review';
+  const isAssignedToMe = isExpertOrChair && app?.commission.some((member) => member.expert_id === user.id);
+
+  const canRepeatReview = isOwnApplication && (
+    app?.status === 'approved' || (app?.status === 'archived' && app.conclusion_decision === 'approved')
+  );
   const stageIndex = app ? getStageIndex(app.status) : -1;
 
   return (
@@ -379,7 +396,7 @@ export function ApplicationDetailModal({
               </div>
             )}
 
-            {(app.status === 'approved' || app.status === 'archived') && (
+            {canRepeatReview && (
               <div style={{ marginTop: 10, padding: '10px 12px', background: '#f8fafc', border: '1px solid #cbd5e1', borderRadius: 10, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <span style={{ fontSize: 12.5, color: '#334155' }}>
                   <b>(!) По Инструкции КВЭК:</b> если после получения ЭЗ материалы существенно изменились по сути и содержанию, требуется повторная экспертиза.
@@ -424,7 +441,11 @@ export function ApplicationDetailModal({
 
             {app.status === 'on_signing' && (
               <div className="alert alert--ok" style={{ marginTop: 10, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
-                <span><strong>✅ Единогласно одобрено комиссией (3/3):</strong> все эксперты подтвердили отсутствие ограничений и подписали мнения. Готово к финальному утверждению Председателем КВЭК.</span>
+                <span>
+                  <strong>{CONCLUSION_DECISIONS[app.conclusion_decision || ''] || 'Заключение сформировано'}</strong>
+                  {' · '}Мнения экспертов ({app.reviews.length} / {app.commission.length}).
+                  Заключение передано на утверждение председателю КВЭК.
+                </span>
               </div>
             )}
 
@@ -437,6 +458,11 @@ export function ApplicationDetailModal({
                   daysLeft={app.working_days_left}
                 />
               </div>
+              {app.submitted_at && (
+                <div>
+                  <span className="muted-sm">Дата подачи:</span> {new Date(app.submitted_at).toLocaleString('ru-RU')}
+                </div>
+              )}
               <div>
                 <span className="muted-sm">Автор:</span> {app.author_name || `ID ${app.author_id}`}
               </div>
@@ -587,7 +613,7 @@ export function ApplicationDetailModal({
             </section>
 
             {/* Действия Автора */}
-            {user.role === 'author' && (app.status === 'draft' || app.status === 'returned') && (
+            {isOwnApplication && (app.status === 'draft' || app.status === 'returned') && (
               <section className="detail-section">
                 <h3>Редактирование и отправка (Автор)</h3>
                 <div className="form-grid" style={{ marginBottom: '0.75rem' }}>
@@ -607,6 +633,16 @@ export function ApplicationDetailModal({
                     <label className="field-label">Соавторы (через запятую)</label>
                     <input className="input" value={editCoauthors} onChange={(e) => setEditCoauthors(e.target.value)} />
                   </div>
+                  <div className="field field--full">
+                    <label className="field-label">Редакторы (через запятую)</label>
+                    <input className="input" value={editEditors} onChange={(e) => setEditEditors(e.target.value)} />
+                  </div>
+                  {app.is_student_work && (
+                    <div className="field field--full">
+                      <label className="field-label">ФИО научного руководителя</label>
+                      <input className="input" value={editSupervisor} onChange={(e) => setEditSupervisor(e.target.value)} />
+                    </div>
+                  )}
                 </div>
                 <div className="panel__actions" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
                   <button
@@ -621,6 +657,8 @@ export function ApplicationDetailModal({
                             publication_date: editPubDate,
                             publication_place: editPubPlace,
                             coauthors: editCoauthors.split(',').map((s) => s.trim()).filter(Boolean),
+                            editors: editEditors.split(',').map((s) => s.trim()).filter(Boolean),
+                            supervisor_name: app.is_student_work ? editSupervisor.trim() : undefined,
                           }),
                         'Данные заявки сохранены.'
                       )
@@ -641,7 +679,7 @@ export function ApplicationDetailModal({
                   </select>
                   <input
                     type="file"
-                    accept=".docx,.pdf,.doc,.txt"
+                    accept={extraFileKind === 'author_ref_signed' ? '.pdf,.docx' : '.docx,.pdf,.doc,.txt'}
                     onChange={(e) => setExtraFile(e.target.files?.[0] || null)}
                   />
                   <button
@@ -674,16 +712,18 @@ export function ApplicationDetailModal({
                   >
                     Сформировать справку
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn--secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
-                    }
-                  >
-                    Отозвать заявку
-                  </button>
+                  {!app.accepted_at && (
+                    <button
+                      type="button"
+                      className="btn btn--secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
+                      }
+                    >
+                      Отозвать заявку
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn--primary"
@@ -701,7 +741,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'author' && app.status === 'pending' && (
+            {isOwnApplication && app.status === 'pending' && !app.accepted_at && (
               <div className="panel__actions">
                 <button
                   type="button"
@@ -789,7 +829,7 @@ export function ApplicationDetailModal({
                   </div>
                 )}
 
-                {['pending', 'accepted', 'in_review', 'extra_review'].includes(app.status) && (
+                {(canChangeDirection || canAssignCommission) && (
                   <div className="secretary-block">
                     <div className="detail-section__head">
                       <strong>Направление и состав комиссии КВЭК (Маршрут {app.route})</strong>
@@ -797,7 +837,7 @@ export function ApplicationDetailModal({
                         <button
                           type="button"
                           className="btn btn--secondary btn--sm"
-                          disabled={busy}
+                          disabled={busy || !canAssignCommission}
                           onClick={() => void handleAutoRoutePreview(false)}
                         >
                           Подобрать состав
@@ -805,7 +845,7 @@ export function ApplicationDetailModal({
                         <button
                           type="button"
                           className="btn btn--primary btn--sm"
-                          disabled={busy}
+                          disabled={busy || !canAssignCommission}
                           onClick={() => void handleAutoRoutePreview(true)}
                         >
                           Автоподбор и запуск экспертизы
@@ -817,6 +857,7 @@ export function ApplicationDetailModal({
                       <label className="field-label">Направление (определяет секретарь):</label>
                       <select
                         className="input"
+                        disabled={busy || !canChangeDirection}
                         value={selectedDirection}
                         onChange={(e) => setSelectedDirection(e.target.value)}
                       >
@@ -829,7 +870,7 @@ export function ApplicationDetailModal({
                       <button
                         type="button"
                         className="btn btn--secondary btn--sm"
-                        disabled={busy || !selectedDirection}
+                        disabled={busy || !selectedDirection || !canChangeDirection}
                         onClick={() =>
                           void runAction(
                             () => updateApplicationDirection(app.id, selectedDirection),
@@ -854,6 +895,10 @@ export function ApplicationDetailModal({
                         <label key={exp.user_id} className="checkbox-label">
                           <input
                             type="checkbox"
+                            disabled={
+                              busy || !canAssignCommission ||
+                              (!selectedExpertIds.includes(exp.user_id) && (!exp.is_active || exp.status !== 'available'))
+                            }
                             checked={selectedExpertIds.includes(exp.user_id)}
                             onChange={() => toggleExpert(exp.user_id)}
                           />
@@ -869,13 +914,14 @@ export function ApplicationDetailModal({
                       <input
                         type="date"
                         className="input"
+                        disabled={busy || !canAssignCommission}
                         value={reviewDeadline}
                         onChange={(e) => setReviewDeadline(e.target.value)}
                       />
                       <button
                         type="button"
                         className="btn btn--secondary btn--sm"
-                        disabled={busy}
+                        disabled={busy || !canAssignCommission}
                         onClick={() =>
                           void runAction(
                             () =>
@@ -883,7 +929,7 @@ export function ApplicationDetailModal({
                                 app.id,
                                 selectedExpertIds,
                                 reviewDeadline || undefined,
-                                selectedDirection || undefined
+                                app.status === 'accepted' ? selectedDirection || undefined : undefined
                               ),
                             'Состав комиссии сохранен.'
                           )
@@ -990,11 +1036,11 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {isExpertOrChair && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
+            {isAssignedToMe && ['in_review', 'extra_review', 'reviews_collected'].includes(app.status) && (
               <section className="detail-section">
                 <h3>Экспертная оценка (чек-боксы А–Ж)</h3>
                 <div className="checkbox-list">
-                  {CHECKBOX_OPTIONS.map((opt) => (
+                  {formulas.map((opt) => (
                     <label key={opt.code} className="checkbox-label">
                       <input
                         type="checkbox"
@@ -1011,7 +1057,7 @@ export function ApplicationDetailModal({
                   <pre className="preview-box__text">
                     {checkboxes.length === 0
                       ? 'Выберите хотя бы один пункт А–Ж.'
-                      : CHECKBOX_OPTIONS.filter((o) => checkboxes.includes(o.code))
+                      : formulas.filter((o) => checkboxes.includes(o.code))
                           .map((o) => o.label)
                           .join('\n') +
                         (motivatedOpinion.trim()
@@ -1021,7 +1067,7 @@ export function ApplicationDetailModal({
                 </div>
 
                 <div className="field" style={{ marginTop: '0.75rem' }}>
-                  <label className="field-label">Мотивированное мнение эксперта</label>
+                  <label className="field-label">Мотивированное мнение эксперта *</label>
                   <textarea
                     className="input"
                     rows={3}
@@ -1035,17 +1081,17 @@ export function ApplicationDetailModal({
                   <select
                     className="input"
                     value={decision}
-                    onChange={(e) => setDecision(e.target.value)}
+                    onChange={(e) => changeDecision(e.target.value)}
                   >
                     <option value="approve">Одобрить публикацию</option>
-                    <option value="extra_review">Направить на доп. экспертизу</option>
-                    <option value="return_to_author">Вернуть автору</option>
-                    <option value="reject">Запретить публикацию</option>
+                    <option value="extra_review" disabled={!hasFormula('Д')}>Направить на доп. экспертизу</option>
+                    <option value="return_to_author" disabled={!hasFormula('Ж')}>Вернуть автору</option>
+                    <option value="reject" disabled={!hasFormula('В')}>Запретить публикацию</option>
                   </select>
                   <button
                     type="button"
                     className="btn btn--primary"
-                    disabled={busy}
+                    disabled={busy || !checkboxes.length || !checkboxes.every(hasFormula) || !motivatedOpinion.trim()}
                     onClick={async () => {
                       setBusy(true);
                       setError(null);
@@ -1066,7 +1112,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {user.role === 'chair' && app.status === 'on_signing' && (
+            {isAssignedToMe && user.role === 'chair' && app.status === 'on_signing' && (
               <section className="detail-section">
                 <h3>Утверждение итогового заключения (Председатель КВЭК)</h3>
                 <pre className="preview-box__text">{app.conclusion_text}</pre>

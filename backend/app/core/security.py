@@ -29,6 +29,9 @@ _AUDIT_LOCK = threading.Lock()
 
 SAFE_AUDIT_DETAIL_KEYS = {
     "status",
+    "previous_status",
+    "deputy_user_id",
+    "previous_deputy_user_id",
     "route",
     "file_kind",
     "version",

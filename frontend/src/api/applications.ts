@@ -116,6 +116,13 @@ export interface CreateApplicationInput {
   submit?: boolean;
 }
 
+export function fetchPublicationDeadline(publicationDate: string, signal: AbortSignal) {
+  return apiFetch<{ allowed: boolean; working_days_left: number; max_upload_bytes: number }>(
+    '/applications/publication-deadline?publication_date=' + encodeURIComponent(publicationDate),
+    { signal }
+  );
+}
+
 export async function createApplication(
   payload: CreateApplicationInput
 ): Promise<ApplicationDetail> {
@@ -314,19 +321,13 @@ export async function fetchExperts(): Promise<ExpertRegistryItem[]> {
   return apiFetch<ExpertRegistryItem[]>('/admin/experts');
 }
 
-export async function updateExpertStatus(
+export async function updateExpertProfile(
   userId: number,
-  status: string,
-  deputyUserId?: number | null,
-  routes?: string
+  changes: Partial<Pick<ExpertRegistryItem, 'status' | 'routes' | 'deputy_user_id'>>
 ): Promise<void> {
-  await apiFetch(`/admin/experts/${userId}`, {
+  await apiFetch('/admin/experts/' + userId, {
     method: 'PATCH',
-    body: JSON.stringify({
-      status,
-      deputy_user_id: deputyUserId,
-      routes,
-    }),
+    body: JSON.stringify(changes),
   });
 }
 
@@ -382,13 +383,13 @@ export async function createDirectoryEntry(payload: {
   });
 }
 
-export async function toggleDirectoryEntry(
+export async function updateDirectoryEntry(
   id: number,
-  is_active: boolean
+  changes: Partial<Pick<DirectoryItemInfo, 'is_active' | 'name' | 'meta_json'>>
 ): Promise<void> {
   await apiFetch(`/admin/directories/${id}`, {
     method: 'PATCH',
-    body: JSON.stringify({ is_active }),
+    body: JSON.stringify(changes),
   });
 }
 

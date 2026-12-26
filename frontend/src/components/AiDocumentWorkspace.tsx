@@ -34,14 +34,16 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
         setFiles(res.files || []);
         setSelectedFileIdx(0);
       })
-      .catch(() => {});
+      .catch(() => {
+        if (alive) setMessages([{ role: 'assistant', text: 'Не удалось загрузить материалы заявки.' }]);
+      });
     return () => { alive = false; };
   }, [appId]);
 
   const activeFile = files[selectedFileIdx] || null;
   const activeCitations = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
-      if (messages[i].role === 'assistant' && messages[i].citations?.length) return messages[i].citations!;
+      if (messages[i].role === 'assistant') return messages[i].citations || [];
     }
     return [];
   }, [messages]);
@@ -70,7 +72,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
 
   const send = async (textToSend?: string) => {
     const q = (textToSend ?? input).trim();
-    if (!q || busy) return;
+    if (!q || busy || !activeFile) return;
     if (!textToSend) setInput('');
     const nextHist = [...messages, { role: 'user' as const, text: q }];
     setMessages(nextHist);
@@ -81,7 +83,7 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
         method: 'POST',
         credentials: 'include',
         headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf },
-        body: JSON.stringify({ message: q, history: nextHist.map((m) => ({ role: m.role, text: m.text })) }),
+        body: JSON.stringify({ file_id: activeFile.id, message: q, history: nextHist.slice(-6).map((m) => ({ role: m.role, text: m.text })) }),
       });
       const res = await rawRes.json();
       if (!rawRes.ok) throw new Error(res.detail || 'Ошибка ИИ-запроса');
@@ -117,7 +119,13 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', background: '#f1f5f9', borderBottom: '1px solid #cbd5e1', gap: 8, flexWrap: 'wrap' }}>
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               {files.map((f, i) => (
-                <button key={f.id} type="button" className={'btn btn--sm ' + (i === selectedFileIdx ? 'btn--primary' : 'btn--secondary')} onClick={() => setSelectedFileIdx(i)}>
+                <button key={f.id} type="button" className={'btn btn--sm ' + (i === selectedFileIdx ? 'btn--primary' : 'btn--secondary')} disabled={busy} onClick={() => {
+                  if (i !== selectedFileIdx) {
+                    setSelectedFileIdx(i);
+                    setMessages([]);
+                    setInput('');
+                  }
+                }}>
                   📄 {f.original_name}
                 </button>
               ))}
@@ -154,10 +162,10 @@ export const AiDocumentWorkspace: React.FC<Props> = ({ appId, user, onProceedToV
               <div style={{ background: '#fff', border: '1px solid #cbd5e1', borderRadius: 10, padding: 12 }}>
                 <p style={{ margin: '0 0 8px' }}>Документ открыт слева. Нажмите кнопку ниже, чтобы ИИ проверил материал по пунктам <b>А–Ж</b> и подсветил ключевые фрагменты в тексте:</p>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  <button type="button" className="btn btn--primary btn--sm" onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}>
+                  <button type="button" className="btn btn--primary btn--sm" disabled={!activeFile} onClick={() => void send('Проведи проверку материала по пунктам А–Ж и укажи ключевые фрагменты текста.')}>
                     ✨ Проверить А–Ж
                   </button>
-                  <button type="button" className="btn btn--secondary btn--sm" onClick={() => void send('Проверь текст на признаки гостайны, ДСП, списков ФСТЭК и двойного назначения.')}>
+                  <button type="button" className="btn btn--secondary btn--sm" disabled={!activeFile} onClick={() => void send('Проверь текст на признаки гостайны, ДСП, списков ФСТЭК и двойного назначения.')}>
                     ⚠️ Риски ФСТЭК
                   </button>
                   <button type="button" className="btn btn--secondary btn--sm" onClick={async () => {

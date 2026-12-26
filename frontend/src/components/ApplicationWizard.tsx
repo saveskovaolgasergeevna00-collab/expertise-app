@@ -1,42 +1,13 @@
-import { FormEvent, useMemo, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   createApplication,
+  fetchPublicationDeadline,
   generateAuthorRef,
   submitApplication,
+  updateApplication,
   uploadApplicationFile,
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
-
-const RU_HOLIDAYS = new Set([
-  '2026-01-01', '2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05',
-  '2026-01-06', '2026-01-07', '2026-01-08', '2026-02-23', '2026-03-08',
-  '2026-03-09', '2026-05-01', '2026-05-09', '2026-05-11', '2026-06-12',
-  '2026-11-04', '2026-12-31',
-  '2027-01-01', '2027-01-02', '2027-01-03', '2027-01-04', '2027-01-05',
-  '2027-01-06', '2027-01-07', '2027-01-08', '2027-02-23', '2027-03-08',
-  '2027-05-01', '2027-05-03', '2027-05-09', '2027-05-10', '2027-06-12',
-  '2027-06-14', '2027-11-04',
-]);
-
-function countWorkingDays(targetIso: string): number {
-  if (!targetIso) return 0;
-  const target = new Date(targetIso + 'T00:00:00');
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  if (target <= today) return 0;
-  let count = 0;
-  const cur = new Date(today);
-  cur.setDate(cur.getDate() + 1);
-  while (cur <= target) {
-    const day = cur.getDay();
-    const iso = `${cur.getFullYear()}-${String(cur.getMonth() + 1).padStart(2, '0')}-${String(cur.getDate()).padStart(2, '0')}`;
-    if (day !== 0 && day !== 6 && !RU_HOLIDAYS.has(iso)) {
-      count++;
-    }
-    cur.setDate(cur.getDate() + 1);
-  }
-  return count;
-}
 
 export function ApplicationWizard({
   user,
@@ -76,11 +47,25 @@ export function ApplicationWizard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const workingDays = useMemo(
-    () => countWorkingDays(publicationDate),
-    [publicationDate]
-  );
-  const dateTooSoon = Boolean(publicationDate) && workingDays < 15;
+  const draft = useRef<{ app: ApplicationDetail; data: string } | null>(null);
+  const uploaded = useRef<Record<string, File>>({});
+  const [deadline, setDeadline] = useState<Awaited<ReturnType<typeof fetchPublicationDeadline>> | null>(null);
+  const [deadlineError, setDeadlineError] = useState(false);
+  const workingDays = deadline?.working_days_left;
+  const dateTooSoon = deadline?.allowed === false;
+
+  useEffect(() => {
+    setDeadline(null);
+    setDeadlineError(false);
+    if (!publicationDate) return;
+    const controller = new AbortController();
+    fetchPublicationDeadline(publicationDate, controller.signal)
+      .then(setDeadline)
+      .catch(() => {
+        if (!controller.signal.aborted) setDeadlineError(true);
+      });
+    return () => controller.abort();
+  }, [publicationDate]);
 
   const parseNames = (raw: string): string[] =>
     raw
@@ -123,6 +108,11 @@ export function ApplicationWizard({
       );
       return;
     }
+    if (submitNow && isStudentWork && !supervisorName.trim()) {
+      setError('Укажите ФИО научного руководителя.');
+      setStep(1);
+      return;
+    }
     if (submitNow && !materialFile) {
       setError('Для отправки на проверку прикрепите файл материала (DOCX, PDF или TXT).');
       setStep(2);
@@ -139,11 +129,30 @@ export function ApplicationWizard({
       return;
     }
 
+    const files = [
+      { kind: 'material', file: materialFile },
+      { kind: 'abstract_ru', file: language !== 'ru' ? abstractFile : null },
+      { kind: 'author_ref_signed', file: signedRefFile },
+    ];
+    for (const { file } of files) {
+      if (!file) continue;
+      if (!file.size) {
+        setError('Файл «' + file.name + '» пуст.');
+        setStep(2);
+        return;
+      }
+      if (deadline && file.size > deadline.max_upload_bytes) {
+        setError('Размер файла «' + file.name + '» превышает ' + (deadline.max_upload_bytes / 1048576) + ' МБ.');
+        setStep(2);
+        return;
+      }
+    }
+
     setBusy(true);
     try {
-      let app = await createApplication({
+      const data = {
         title: title.trim(),
-        title_ru: titleRu.trim() || undefined,
+        title_ru: language === 'ru' ? '' : titleRu.trim(),
         material_type: materialType,
         coauthors: parseNames(coauthorsText),
         editors: parseNames(editorsText),
@@ -154,28 +163,39 @@ export function ApplicationWizard({
         pages_count: Number(pagesCount) || 1,
         is_student_work: isStudentWork,
         supervisor_name: supervisorName.trim() || undefined,
-        submit: false,
-      });
+      };
+      const serialized = JSON.stringify(data);
+      let app = draft.current?.app;
+      if (!app) {
+        app = await createApplication({ ...data, submit: false });
+      } else if (draft.current?.data !== serialized) {
+        app = await updateApplication(app.id, data);
+        delete uploaded.current.author_ref_signed;
+      }
+      draft.current = { app, data: serialized };
 
-      if (materialFile) {
-        await uploadApplicationFile(app.id, 'material', materialFile);
+      for (const { kind, file } of files) {
+        if (file && uploaded.current[kind] !== file) {
+          await uploadApplicationFile(app.id, kind, file);
+          uploaded.current[kind] = file;
+          if (kind !== 'author_ref_signed') {
+            delete uploaded.current.author_ref_signed;
+            app = { ...app, author_ref_signed_at: null };
+          }
+        }
       }
-      if (abstractFile) {
-        await uploadApplicationFile(app.id, 'abstract_ru', abstractFile);
-      }
-      if (signedRefFile) {
-        await uploadApplicationFile(app.id, 'author_ref_signed', signedRefFile);
-      }
-      if (signAuthorRef) {
+      if (signAuthorRef && !app.author_ref_signed_at) {
         app = await generateAuthorRef(app.id);
       }
+      draft.current = { app, data: serialized };
       if (submitNow) {
         app = await submitApplication(app.id);
       }
 
       onCreated(app);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка при сохранении заявки');
+      const message = err instanceof Error ? err.message : 'Ошибка при сохранении заявки';
+      setError(draft.current ? message + ' Черновик сохранён. Повторная попытка обновит его.' : message);
     } finally {
       setBusy(false);
     }
@@ -183,6 +203,7 @@ export function ApplicationWizard({
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (step < 3) {
       goNext();
     } else {
@@ -200,7 +221,7 @@ export function ApplicationWizard({
           </p>
         </div>
         {onCancel && (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={onCancel}>
             Вернуться к списку
           </button>
         )}
@@ -311,7 +332,10 @@ export function ApplicationWizard({
               value={publicationDate}
               onChange={(e) => setPublicationDate(e.target.value)}
             />
-            {publicationDate && (
+            {publicationDate && deadlineError && (
+              <span className="field-error">Срок будет проверен при отправке заявки.</span>
+            )}
+            {publicationDate && deadline && (
               <span className={dateTooSoon ? 'field-error' : 'muted-sm'}>
                 {dateTooSoon
                   ? `Осталось ${workingDays} раб. дн. (требуется >= 15 раб. дн.) — отправка будет заблокирована.`
@@ -395,6 +419,7 @@ export function ApplicationWizard({
               <input
                 type="checkbox"
                 checked={isStudentWork}
+                disabled={user.is_student}
                 onChange={(e) => setIsStudentWork(e.target.checked)}
               />
               Автор является обучающимся (добавить подпись научного руководителя в авторскую справку)
@@ -515,7 +540,7 @@ export function ApplicationWizard({
             <div><span className="muted-sm">Направление:</span> {direction}</div>
             <div><span className="muted-sm">Место публикации:</span> {publicationPlace || '—'}</div>
             <div>
-              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} ({workingDays} р.д.)
+              <span className="muted-sm">Дата публикации:</span> {publicationDate || '—'} {deadline && '(' + workingDays + ' р.д.)'}
             </div>
             <div><span className="muted-sm">Язык / Объем:</span> {language.toUpperCase()} / {pagesCount} л.</div>
             <div><span className="muted-sm">Авторы:</span> {coauthorsText || '—'}</div>
@@ -563,7 +588,7 @@ export function ApplicationWizard({
             Далее →
           </button>
         ) : (
-          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon}>
+          <button type="submit" className="btn btn--primary" disabled={busy || dateTooSoon || (!deadline && !deadlineError)}>
             {busy ? 'Отправка…' : 'Подписать и отправить на проверку'}
           </button>
         )}

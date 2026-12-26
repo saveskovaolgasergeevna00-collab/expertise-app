@@ -96,7 +96,7 @@ def _serialize_user(
             "deputy_user_id": profile.deputy_user_id,
             "deputy_name": deputy_name,
         }
-        if profile
+        if profile and user.role in ("expert", "chair")
         else None,
     }
 
@@ -258,9 +258,12 @@ def update_profile(
     profile = db.scalar(
         select(ExpertProfile).where(ExpertProfile.user_id == current_user.id)
     )
-    if payload.expert_status is not None and profile is not None:
+    details = {}
+    if payload.expert_status is not None and profile is not None and current_user.role in ("chair", "expert"):
         if payload.expert_status not in VALID_EXPERT_SELF_STATUSES:
             raise HTTPException(status_code=400, detail="Недопустимый статус доступности эксперта.")
+        if profile.status != payload.expert_status:
+            details = {"previous_status": profile.status, "status": payload.expert_status}
         profile.status = payload.expert_status
 
     ip = resolve_client_ip(request)
@@ -270,7 +273,7 @@ def update_profile(
         "UPDATE_PROFILE",
         "user",
         current_user.id,
-        {"full_name": current_user.full_name},
+        details,
         ip,
     )
     db.commit()

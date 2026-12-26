@@ -8,7 +8,6 @@ import { ProfilePage } from './pages/ProfilePage';
 import { ProtectedPreviewPage } from './pages/ProtectedPreviewPage';
 import { SecretaryDashboard } from './pages/SecretaryDashboard';
 import { SiriusLogo } from './components/SiriusLogo';
-import { AiRightDrawer } from './components/AiRightDrawer';
 import { ROLE_LABELS, UserInfo } from './types/domain';
 import './App.css';
 
