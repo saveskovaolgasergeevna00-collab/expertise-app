@@ -10,7 +10,7 @@ import {
   fetchDirectories,
   fetchExperts,
   getAuditExportUrl,
-  toggleDirectoryEntry,
+  updateDirectoryEntry,
   updateAdminUser,
   updateExpertProfile,
 } from '../api/applications';
@@ -73,6 +73,8 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
   const [dirCat, setDirCat] = useState('direction');
   const [dirCode, setDirCode] = useState('');
   const [dirName, setDirName] = useState('');
+  const [editingDir, setEditingDir] = useState<DirectoryItemInfo | null>(null);
+  const [dirSetting, setDirSetting] = useState('');
 
   const loadTab = useCallback(async () => {
     setError(null);
@@ -171,18 +173,51 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
     }
   };
 
-  const handleCreateDir = async (e: FormEvent) => {
+  const editDirectory = (item: DirectoryItemInfo) => {
+    setEditingDir(item);
+    setDirCat(item.category);
+    setDirCode(item.code);
+    setDirName(item.name);
+    let meta;
+    try {
+      meta = JSON.parse(item.meta_json) || {};
+    } catch {
+      setError('Не удалось прочитать настройки записи справочника.');
+      clearDirectory();
+      return;
+    }
+    setDirSetting(item.category === 'commission_config' ? String(meta.value ?? 3) : meta.heading ?? '');
+  };
+
+  const clearDirectory = () => {
+    setEditingDir(null);
+    setDirCat('direction');
+    setDirCode('');
+    setDirName('');
+    setDirSetting('');
+  };
+
+  const handleSaveDir = async (e: FormEvent) => {
     e.preventDefault();
     setError(null);
     setInfoMsg(null);
     try {
-      await createDirectoryEntry({ category: dirCat, code: dirCode, name: dirName });
-      setDirCode('');
-      setDirName('');
-      setInfoMsg('Запись добавлена в справочник.');
+      if (editingDir) {
+        const meta = JSON.parse(editingDir.meta_json);
+        if (dirCat === 'commission_config') meta.value = Number(dirSetting);
+        if (dirCat === 'doc_template') {
+          if (dirSetting.trim()) meta.heading = dirSetting.trim();
+          else delete meta.heading;
+        }
+        await updateDirectoryEntry(editingDir.id, { name: dirName, meta_json: JSON.stringify(meta) });
+      } else {
+        await createDirectoryEntry({ category: dirCat, code: dirCode, name: dirName });
+      }
+      clearDirectory();
+      setInfoMsg('Запись сохранена.');
       void loadTab();
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка добавления записи');
+      setError(err instanceof Error ? err.message : 'Ошибка сохранения записи');
     }
   };
 
@@ -487,15 +522,26 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
 
         {tab === 'directories' && (
           <div>
-            <form onSubmit={handleCreateDir} className="filters-bar">
-              <select className="input" value={dirCat} onChange={(e) => setDirCat(e.target.value)}>
-                {Object.entries(DIR_CATEGORY_LABELS).map(([k, v]) => (
-                  <option key={k} value={k}>{v}</option>
-                ))}
+            <form onSubmit={handleSaveDir} className="filters-bar">
+              <select className="input" value={dirCat} disabled={Boolean(editingDir)} onChange={(e) => setDirCat(e.target.value)}>
+                {Object.entries(DIR_CATEGORY_LABELS)
+                  .filter(([key]) => editingDir || ['direction', 'material_type', 'return_reason'].includes(key))
+                  .map(([k, v]) => (
+                    <option key={k} value={k}>{v}</option>
+                  ))}
               </select>
-              <input className="input" placeholder="Код" value={dirCode} onChange={(e) => setDirCode(e.target.value)} />
+              <input className="input" placeholder="Код" disabled={Boolean(editingDir)} value={dirCode} onChange={(e) => setDirCode(e.target.value)} />
               <input className="input" placeholder="Название / формулировка" value={dirName} onChange={(e) => setDirName(e.target.value)} />
-              <button type="submit" className="btn btn--primary btn--sm">Добавить</button>
+              {editingDir && dirCat === 'commission_config' && (
+                <input className="input" type="number" min={3} required aria-label="Минимум участников"
+                  value={dirSetting} onChange={(e) => setDirSetting(e.target.value)} />
+              )}
+              {editingDir && dirCat === 'doc_template' && (
+                <input className="input" placeholder="Заголовок документа" maxLength={120}
+                  value={dirSetting} onChange={(e) => setDirSetting(e.target.value)} />
+              )}
+              <button type="submit" className="btn btn--primary btn--sm">{editingDir ? 'Сохранить' : 'Добавить'}</button>
+              {editingDir && <button type="button" className="btn btn--secondary btn--sm" onClick={clearDirectory}>Отмена</button>}
             </form>
 
             <div className="table-list">
@@ -505,11 +551,16 @@ export function AdminDashboard({ currentUser }: { currentUser: UserInfo }) {
                     <div className="table-row__title">{d.name}</div>
                     <div className="muted-sm">{DIR_CATEGORY_LABELS[d.category] || d.category} · {d.code}</div>
                   </div>
+                  <button type="button" className="btn btn--secondary btn--sm" onClick={() => editDirectory(d)}>
+                    Изменить
+                  </button>
                   <button
                     type="button"
                     className="btn btn--secondary btn--sm"
                     onClick={() =>
-                      void toggleDirectoryEntry(d.id, !d.is_active).then(() => loadTab())
+                      void updateDirectoryEntry(d.id, { is_active: !d.is_active })
+                        .then(loadTab)
+                        .catch((err) => setError(err.message))
                     }
                   >
                     {d.is_active ? 'Активен' : 'Отключен'}

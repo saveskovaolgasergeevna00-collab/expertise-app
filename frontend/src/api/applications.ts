@@ -383,13 +383,13 @@ export async function createDirectoryEntry(payload: {
   });
 }
 
-export async function toggleDirectoryEntry(
+export async function updateDirectoryEntry(
   id: number,
-  is_active: boolean
+  changes: Partial<Pick<DirectoryItemInfo, 'is_active' | 'name' | 'meta_json'>>
 ): Promise<void> {
   await apiFetch(`/admin/directories/${id}`, {
     method: 'PATCH',
-    body: JSON.stringify({ is_active }),
+    body: JSON.stringify(changes),
   });
 }
 

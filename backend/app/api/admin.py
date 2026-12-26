@@ -515,6 +515,25 @@ def update_expert_profile(
     return {"status": "ok", "expert_status": profile.status}
 
 
+def _validate_directory_item(item: DirectoryItem) -> None:
+    if not item.name or not item.code or not item.category:
+        raise HTTPException(status_code=400, detail="Заполните категорию, код и название.")
+    try:
+        meta = json.loads(item.meta_json)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Некорректные настройки справочника.") from exc
+    if not isinstance(meta, dict):
+        raise HTTPException(status_code=400, detail="Некорректные настройки справочника.")
+    if item.category == "commission_config" and item.code == "MIN_MEMBERS":
+        value = meta.get("value")
+        if type(value) is not int or value < 3:
+            raise HTTPException(status_code=400, detail="Укажите целое число участников комиссии, не меньше трёх.")
+    if item.category == "doc_template" and "heading" in meta:
+        heading = meta["heading"]
+        if not isinstance(heading, str) or not heading.strip() or len(heading) > 120:
+            raise HTTPException(status_code=400, detail="Укажите заголовок документа длиной до 120 символов.")
+
+
 @router.post("/admin/directories", dependencies=[Depends(verify_csrf)])
 def create_directory_item(
     payload: DirectoryCreateRequest,
@@ -528,6 +547,11 @@ def create_directory_item(
         name=payload.name.strip(),
         meta_json=payload.meta_json,
     )
+    _validate_directory_item(item)
+    if db.scalar(select(DirectoryItem.id).where(
+        DirectoryItem.category == item.category, DirectoryItem.code == item.code
+    )):
+        raise HTTPException(status_code=409, detail="Этот код уже есть в справочнике. Измените существующую запись.")
     db.add(item)
     db.flush()
     ip = resolve_client_ip(request)
@@ -561,6 +585,7 @@ def update_directory_item(
         item.meta_json = payload.meta_json
     if payload.is_active is not None:
         item.is_active = payload.is_active
+    _validate_directory_item(item)
 
     ip = resolve_client_ip(request)
     log_audit(

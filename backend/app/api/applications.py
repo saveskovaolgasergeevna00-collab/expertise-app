@@ -18,6 +18,7 @@ from app.models.models import (
     Application,
     ApplicationFile,
     CommissionAssignment,
+    DirectoryItem,
     ExpertReview,
     User,
 )
@@ -45,6 +46,7 @@ from app.services.routing import (
     auto_select_commission,
     determine_route,
     has_conflict_of_interest,
+    minimum_commission_size,
     sirius_today,
     validate_publication_deadline,
 )
@@ -728,6 +730,22 @@ async def upload_application_file(
     }
 
 
+def _template_heading(db: Session, code: str, default: str) -> str:
+    item = db.scalar(select(DirectoryItem).where(
+        DirectoryItem.category == "doc_template",
+        DirectoryItem.code == code,
+        DirectoryItem.is_active.is_(True),
+    ))
+    if item:
+        try:
+            heading = json.loads(item.meta_json).get("heading")
+            if isinstance(heading, str) and heading.strip():
+                return heading.strip()
+        except (ValueError, AttributeError):
+            pass
+    return default
+
+
 @router.post("/{app_id}/generate-author-ref", dependencies=[Depends(verify_csrf)])
 def generate_author_ref(
     app_id: int,
@@ -749,7 +767,8 @@ def generate_author_ref(
     signed_at = datetime.now(timezone.utc)
     app.author_ref_signed_at = signed_at
 
-    pdf_bytes = generate_author_reference_pdf(app, current_user, signed_at)
+    heading = _template_heading(db, "TPL_AUTHOR_REF", "АВТОРСКАЯ СПРАВКА")
+    pdf_bytes = generate_author_reference_pdf(app, current_user, signed_at, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("author_ref.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "author_ref_pdf")
     db.add(
@@ -769,7 +788,7 @@ def generate_author_ref(
         )
     )
 
-    docx_bytes = generate_author_reference_docx(app, current_user, signed_at)
+    docx_bytes = generate_author_reference_docx(app, current_user, signed_at, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("author_ref.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "author_ref_docx")
     db.add(
@@ -1146,15 +1165,18 @@ def auto_route_application(
         )
 
     if payload.direction and payload.direction.strip():
+        if app.status != "accepted" and payload.direction.strip() != app.direction:
+            raise HTTPException(status_code=400, detail="После начала экспертизы направление изменить нельзя.")
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
 
     selection = auto_select_commission(db, app)
     if payload.apply:
-        if len(selection["members"]) < 3:
+        minimum = selection["minimum_members"]
+        if len(selection["members"]) < minimum:
             raise HTTPException(
                 status_code=400,
-                detail="Не удалось подобрать минимальный состав комиссии (3 эксперта без конфликта интересов).",
+                detail=f"Нужно назначить не менее {minimum} участников комиссии без конфликта интересов.",
             )
         if not any(member["role_in_commission"] == "chair" for member in selection["members"]):
             raise HTTPException(
@@ -1216,10 +1238,11 @@ def set_commission(
         )
 
     unique_ids = list(dict.fromkeys(payload.expert_ids))
-    if len(unique_ids) < 3:
+    minimum = minimum_commission_size(db)
+    if len(unique_ids) < minimum:
         raise HTTPException(
             status_code=400,
-            detail="По Положению о КВЭК минимальный состав комиссии — 3 эксперта.",
+            detail=f"Минимальный состав комиссии: {minimum} чел.",
         )
 
     author_user = db.get(User, app.author_id)
@@ -1259,6 +1282,8 @@ def set_commission(
         )
 
     if payload.direction and payload.direction.strip():
+        if app.status != "accepted" and payload.direction.strip() != app.direction:
+            raise HTTPException(status_code=400, detail="После начала экспертизы направление изменить нельзя.")
         app.direction = payload.direction.strip()
         app.route = determine_route(app.direction)
     if payload.review_deadline:
@@ -1278,6 +1303,19 @@ def set_commission(
     )
     db.commit()
     return _serialize_application_detail(db, app)
+
+
+def _review_formulations(db: Session, *, active_only: bool) -> dict[str, str]:
+    items = db.scalars(select(DirectoryItem).where(DirectoryItem.category == "checkbox_formula")).all()
+    formulations = CHECKBOX_FORMULATIONS.copy()
+    for item in items:
+        if item.code not in CHECKBOX_FORMULATIONS:
+            continue
+        if active_only and not item.is_active:
+            formulations.pop(item.code, None)
+        else:
+            formulations[item.code] = item.name
+    return formulations
 
 
 @router.post("/{app_id}/reviews", dependencies=[Depends(verify_csrf)])
@@ -1316,7 +1354,8 @@ def submit_expert_review(
         )
 
     codes = list(dict.fromkeys(c.strip().upper() for c in payload.checkboxes))
-    if not codes or any(c not in CHECKBOX_FORMULATIONS for c in codes):
+    available = _review_formulations(db, active_only=True)
+    if not codes or any(c not in available for c in codes):
         raise HTTPException(status_code=400, detail="Выберите пункты из перечня А–Ж.")
     if (
         {"А", "В"} <= set(codes)
@@ -1417,7 +1456,7 @@ def generate_conclusion(
             detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
         )
 
-    decision, text = assemble_conclusion_text(app, reviews)
+    decision, text = assemble_conclusion_text(app, reviews, _review_formulations(db, active_only=False))
     app.status = "on_signing"
     app.conclusion_reg_date = date.today()
     if not app.conclusion_reg_number:
@@ -1431,7 +1470,8 @@ def generate_conclusion(
     author_user = db.get(User, app.author_id)
     comm_users = [a.expert for a in assignments]
 
-    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews)
+    heading = _template_heading(db, "TPL_CONCLUSION", "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ")
+    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("conclusion.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "conclusion_pdf")
     db.add(
@@ -1449,7 +1489,7 @@ def generate_conclusion(
         )
     )
 
-    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews)
+    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("conclusion.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "conclusion_docx")
     db.add(
@@ -1542,7 +1582,8 @@ def approve_conclusion(
         app.status = "approved"
     comm_users = [a.expert for a in assignments]
 
-    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews)
+    heading = _template_heading(db, "TPL_CONCLUSION", "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ")
+    pdf_bytes = generate_conclusion_pdf(app, author_user, comm_users, reviews, heading)
     pdf_stored, pdf_sha, pdf_len = save_file_bytes("conclusion_signed.pdf", pdf_bytes)
     pdf_ver = _next_file_version(db, app.id, "conclusion_pdf")
     db.add(
@@ -1562,7 +1603,7 @@ def approve_conclusion(
         )
     )
 
-    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews)
+    docx_bytes = generate_conclusion_docx(app, author_user, comm_users, reviews, heading)
     docx_stored, docx_sha, docx_len = save_file_bytes("conclusion_signed.docx", docx_bytes)
     docx_ver = _next_file_version(db, app.id, "conclusion_docx")
     db.add(
@@ -1621,7 +1662,7 @@ def archive_application(
 
 
 import time as _ai_time
-from app.models.models import AiTrainingExample, DirectoryItem
+from app.models.models import AiTrainingExample
 from app.services.ai_adapter import chat_with_ai
 
 _AI_RATE: dict[int, list[float]] = {}

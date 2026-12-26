@@ -157,6 +157,7 @@ export function ApplicationDetailModal({
 
   // Expert controls
   const [checkboxes, setCheckboxes] = useState<string[]>(['А', 'Б']);
+  const [formulas, setFormulas] = useState(CHECKBOX_OPTIONS);
   const [motivatedOpinion, setMotivatedOpinion] = useState('');
   const decision = checkboxes.includes('В') ? 'reject'
     : checkboxes.includes('Д') ? 'extra_review'
@@ -213,6 +214,20 @@ export function ApplicationDetailModal({
           if (active.length > 0) setReturnReason(active[0].name);
         })
         .catch(() => setReturnReasons([]));
+    }
+
+    if (user.role === 'expert' || user.role === 'chair') {
+      fetchDirectories('checkbox_formula')
+        .then((items) => {
+          const options = CHECKBOX_OPTIONS.flatMap((opt) => {
+            const item = items.find((entry) => entry.code === opt.code);
+            if (!item) return [opt];
+            return item.is_active ? [{ code: item.code, label: item.name }] : [];
+          });
+          setFormulas(options);
+          setCheckboxes((codes) => codes.filter((code) => options.some((opt) => opt.code === code)));
+        })
+        .catch(() => setError('Не удалось загрузить формулировки экспертизы.'));
     }
 
     fetchDirectories('direction')
@@ -294,6 +309,7 @@ export function ApplicationDetailModal({
     );
   };
 
+  const hasFormula = (code: string) => formulas.some((opt) => opt.code === code);
   const toggleCheckbox = (code: string) => {
     if (checkboxes.includes(code)) {
       setCheckboxes(checkboxes.filter((item) => item !== code));
@@ -318,7 +334,7 @@ export function ApplicationDetailModal({
       return;
     }
     const remaining = checkboxes.filter((item) => !['В', 'Д', 'Ж'].includes(item));
-    setCheckboxes(remaining.length ? remaining : ['А', 'Б']);
+    setCheckboxes(remaining.length ? remaining : ['А', 'Б'].filter(hasFormula));
   };
 
   const isOwnApplication = app?.author_id === user.id;
@@ -1031,7 +1047,7 @@ export function ApplicationDetailModal({
               <section className="detail-section">
                 <h3>Экспертная оценка (чек-боксы А–Ж)</h3>
                 <div className="checkbox-list">
-                  {CHECKBOX_OPTIONS.map((opt) => (
+                  {formulas.map((opt) => (
                     <label key={opt.code} className="checkbox-label">
                       <input
                         type="checkbox"
@@ -1048,7 +1064,7 @@ export function ApplicationDetailModal({
                   <pre className="preview-box__text">
                     {checkboxes.length === 0
                       ? 'Выберите хотя бы один пункт А–Ж.'
-                      : CHECKBOX_OPTIONS.filter((o) => checkboxes.includes(o.code))
+                      : formulas.filter((o) => checkboxes.includes(o.code))
                           .map((o) => o.label)
                           .join('\n') +
                         (motivatedOpinion.trim()
@@ -1075,14 +1091,14 @@ export function ApplicationDetailModal({
                     onChange={(e) => changeDecision(e.target.value)}
                   >
                     <option value="approve">Одобрить публикацию</option>
-                    <option value="extra_review">Направить на доп. экспертизу</option>
-                    <option value="return_to_author">Вернуть автору</option>
-                    <option value="reject">Запретить публикацию</option>
+                    <option value="extra_review" disabled={!hasFormula('Д')}>Направить на доп. экспертизу</option>
+                    <option value="return_to_author" disabled={!hasFormula('Ж')}>Вернуть автору</option>
+                    <option value="reject" disabled={!hasFormula('В')}>Запретить публикацию</option>
                   </select>
                   <button
                     type="button"
                     className="btn btn--primary"
-                    disabled={busy || !checkboxes.length || !motivatedOpinion.trim()}
+                    disabled={busy || !checkboxes.length || !checkboxes.every(hasFormula) || !motivatedOpinion.trim()}
                     onClick={async () => {
                       setBusy(true);
                       setError(null);

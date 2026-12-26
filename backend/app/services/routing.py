@@ -5,7 +5,7 @@ from datetime import date, datetime, timedelta, timezone
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.models.models import Application, CommissionAssignment, ExpertProfile, User
+from app.models.models import Application, CommissionAssignment, DirectoryItem, ExpertProfile, User
 
 # Праздничные нерабочие дни РФ (2026-2027) для расчета 15 рабочих дней
 RU_HOLIDAYS_2026_2027: set[date] = {
@@ -168,7 +168,24 @@ def can_substitute(profile: ExpertProfile, deputy: ExpertProfile, route: str | N
     )
 
 
+def minimum_commission_size(db: Session) -> int:
+    item = db.scalar(select(DirectoryItem).where(
+        DirectoryItem.category == "commission_config",
+        DirectoryItem.code == "MIN_MEMBERS",
+        DirectoryItem.is_active.is_(True),
+    ))
+    if item:
+        try:
+            value = json.loads(item.meta_json).get("value")
+            if type(value) is int and value >= 3:
+                return value
+        except (ValueError, AttributeError):
+            pass
+    return 3
+
+
 def auto_select_commission(db: Session, app: Application) -> dict:
+    minimum = minimum_commission_size(db)
     route = determine_route(app.direction)
     author_user = db.get(User, app.author_id)
     workload_map = _get_expert_workload_map(db, exclude_app_id=app.id)
@@ -268,8 +285,8 @@ def auto_select_commission(db: Session, app: Application) -> dict:
                 })
                 notes.append(f"Назначен замещающий эксперт: {deputy.full_name} (активных заявок: {dep_load})")
 
-    # Добор до минимального кворума 3 человека с учетом наименьшей текущей нагрузки
-    if len(selected) < 3:
+    # Добор до минимального состава с учетом текущей нагрузки
+    if len(selected) < minimum:
         other_profiles = [p for p in profiles if p not in route_profiles]
         fallback_pool = sorted(
             route_profiles,
@@ -279,7 +296,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
             key=lambda p: (workload_map.get(p.user_id, 0), not p.is_primary, p.user_id),
         )
         for prof in fallback_pool:
-            if len(selected) >= 3:
+            if len(selected) >= minimum:
                 break
             cand = prof.user
             if prof.status != "available" or cand.id in selected_ids:
@@ -307,6 +324,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
 
     return {
         "route": route,
+        "minimum_members": minimum,
         "members": selected,
         "notes": notes,
     }

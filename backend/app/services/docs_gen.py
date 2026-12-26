@@ -88,7 +88,7 @@ def requires_extra_review(reviews: list[ExpertReview]) -> bool:
 
 
 def assemble_conclusion_text(
-    app: Application, reviews: list[ExpertReview]
+    app: Application, reviews: list[ExpertReview], formulations: dict[str, str] = CHECKBOX_FORMULATIONS
 ) -> tuple[str, str]:
     codes: set[str] = set()
     opinions: list[str] = []
@@ -106,7 +106,7 @@ def assemble_conclusion_text(
     if needs_extra:
         ordered_codes = ["Д"]
 
-    formulations = [CHECKBOX_FORMULATIONS[c] for c in ordered_codes if c in CHECKBOX_FORMULATIONS]
+    selected_texts = [formulations[c] for c in ordered_codes if c in formulations]
 
     if needs_extra:
         decision = "extra_review"
@@ -144,7 +144,7 @@ def assemble_conclusion_text(
 
     lines = [
         "В представленных материалах:",
-        *formulations,
+        *selected_texts,
         "",
         "Заключение:",
         f"Итоговое решение: {summary}",
@@ -182,7 +182,7 @@ def _format_coauthors(app: Application, author_user: User) -> str:
 
 
 def generate_author_reference_docx(
-    app: Application, author_user: User, signed_at: datetime
+    app: Application, author_user: User, signed_at: datetime, heading: str = "АВТОРСКАЯ СПРАВКА"
 ) -> bytes:
     doc = Document()
     style = doc.styles["Normal"]
@@ -200,7 +200,7 @@ def generate_author_reference_docx(
 
     h = doc.add_paragraph()
     h.alignment = WD_ALIGN_PARAGRAPH.CENTER
-    run_h = h.add_run("АВТОРСКАЯ СПРАВКА")
+    run_h = h.add_run(heading)
     run_h.bold = True
     run_h.font.size = Pt(14)
 
@@ -247,7 +247,7 @@ def _xml(val: object) -> str:
 
 
 def generate_author_reference_pdf(
-    app: Application, author_user: User, signed_at: datetime
+    app: Application, author_user: User, signed_at: datetime, heading: str = "АВТОРСКАЯ СПРАВКА"
 ) -> bytes:
     font_reg, font_bold = _ensure_cyrillic_fonts()
     buf = io.BytesIO()
@@ -265,7 +265,7 @@ def generate_author_reference_pdf(
             right,
         ),
         Spacer(1, 12),
-        Paragraph("АВТОРСКАЯ СПРАВКА", center_bold),
+        Paragraph(_xml(heading), center_bold),
         Paragraph(f"Я, {authors_line},", normal),
         Spacer(1, 6),
         Paragraph(
@@ -316,6 +316,7 @@ def _conclusion_sections(
     author_user: User,
     commission_users: list[User],
     reviews: list[ExpertReview],
+    heading: str = "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ",
 ) -> tuple[list[str], str, list[str]]:
     approval = ["Утверждение председателем КВЭК", "АНОО ВО «Университет «Сириус»"]
     if app.chair_signed_at and app.chair_signed_by:
@@ -328,7 +329,7 @@ def _conclusion_sections(
 
     reg_num = app.conclusion_reg_number or app.reg_number or f"ЗК-{app.id}"
     reg_date = (app.conclusion_reg_date or datetime.now().date()).strftime("%d.%m.%Y")
-    heading = f"ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ № {reg_num}"
+    heading = f"{heading} № {reg_num}"
     body = [
         "о возможности открытого опубликования",
         f"Дата регистрации: {reg_date}",
@@ -365,8 +366,9 @@ def generate_conclusion_docx(
     author_user: User,
     commission_users: list[User],
     reviews: list[ExpertReview],
+    heading: str = "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ",
 ) -> bytes:
-    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews)
+    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews, heading)
     doc = Document()
     style = doc.styles["Normal"]
     style.font.name = "Times New Roman"
@@ -397,8 +399,9 @@ def generate_conclusion_pdf(
     author_user: User,
     commission_users: list[User],
     reviews: list[ExpertReview],
+    heading: str = "ЭКСПЕРТНОЕ ЗАКЛЮЧЕНИЕ",
 ) -> bytes:
-    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews)
+    approval, heading, body = _conclusion_sections(app, author_user, commission_users, reviews, heading)
     font_reg, font_bold = _ensure_cyrillic_fonts()
     buf = io.BytesIO()
     doc = SimpleDocTemplate(buf, pagesize=A4, rightMargin=40, leftMargin=40, topMargin=40, bottomMargin=40)
