@@ -1,9 +1,10 @@
-import { FormEvent, useEffect, useState } from 'react';
+import { FormEvent, useEffect, useRef, useState } from 'react';
 import {
   createApplication,
   fetchPublicationDeadline,
   generateAuthorRef,
   submitApplication,
+  updateApplication,
   uploadApplicationFile,
 } from '../api/applications';
 import { ApplicationDetail, DirectoryItemInfo, UserInfo } from '../types/domain';
@@ -46,6 +47,8 @@ export function ApplicationWizard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  const draft = useRef<{ app: ApplicationDetail; data: string } | null>(null);
+  const uploaded = useRef<Record<string, File>>({});
   const [deadline, setDeadline] = useState<Awaited<ReturnType<typeof fetchPublicationDeadline>> | null>(null);
   const [deadlineError, setDeadlineError] = useState(false);
   const workingDays = deadline?.working_days_left;
@@ -121,11 +124,30 @@ export function ApplicationWizard({
       return;
     }
 
+    const files = [
+      { kind: 'material', file: materialFile },
+      { kind: 'abstract_ru', file: language !== 'ru' ? abstractFile : null },
+      { kind: 'author_ref_signed', file: signedRefFile },
+    ];
+    for (const { file } of files) {
+      if (!file) continue;
+      if (!file.size) {
+        setError('Файл «' + file.name + '» пуст.');
+        setStep(2);
+        return;
+      }
+      if (deadline && file.size > deadline.max_upload_bytes) {
+        setError('Размер файла «' + file.name + '» превышает ' + (deadline.max_upload_bytes / 1048576) + ' МБ.');
+        setStep(2);
+        return;
+      }
+    }
+
     setBusy(true);
     try {
-      let app = await createApplication({
+      const data = {
         title: title.trim(),
-        title_ru: titleRu.trim() || undefined,
+        title_ru: language === 'ru' ? '' : titleRu.trim(),
         material_type: materialType,
         coauthors: parseNames(coauthorsText),
         editors: parseNames(editorsText),
@@ -136,28 +158,38 @@ export function ApplicationWizard({
         pages_count: Number(pagesCount) || 1,
         is_student_work: isStudentWork,
         supervisor_name: supervisorName.trim() || undefined,
-        submit: false,
-      });
+      };
+      const serialized = JSON.stringify(data);
+      let app = draft.current?.app;
+      if (!app) {
+        app = await createApplication({ ...data, submit: false });
+      } else if (draft.current?.data !== serialized) {
+        app = await updateApplication(app.id, data);
+      }
+      draft.current = { app, data: serialized };
 
-      if (materialFile) {
-        await uploadApplicationFile(app.id, 'material', materialFile);
+      for (const { kind, file } of files) {
+        if (file && uploaded.current[kind] !== file) {
+          await uploadApplicationFile(app.id, kind, file);
+          uploaded.current[kind] = file;
+          if (kind !== 'author_ref_signed') {
+            delete uploaded.current.author_ref_signed;
+            app = { ...app, author_ref_signed_at: null };
+          }
+        }
       }
-      if (abstractFile) {
-        await uploadApplicationFile(app.id, 'abstract_ru', abstractFile);
-      }
-      if (signedRefFile) {
-        await uploadApplicationFile(app.id, 'author_ref_signed', signedRefFile);
-      }
-      if (signAuthorRef) {
+      if (signAuthorRef && !app.author_ref_signed_at) {
         app = await generateAuthorRef(app.id);
       }
+      draft.current = { app, data: serialized };
       if (submitNow) {
         app = await submitApplication(app.id);
       }
 
       onCreated(app);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Ошибка при сохранении заявки');
+      const message = err instanceof Error ? err.message : 'Ошибка при сохранении заявки';
+      setError(draft.current ? message + ' Черновик сохранён. Повторная попытка обновит его.' : message);
     } finally {
       setBusy(false);
     }
@@ -165,6 +197,7 @@ export function ApplicationWizard({
 
   const handleSubmitForm = (e: FormEvent) => {
     e.preventDefault();
+    if (busy) return;
     if (step < 3) {
       goNext();
     } else {
@@ -182,7 +215,7 @@ export function ApplicationWizard({
           </p>
         </div>
         {onCancel && (
-          <button type="button" className="btn btn--secondary btn--sm" onClick={onCancel}>
+          <button type="button" className="btn btn--secondary btn--sm" disabled={busy} onClick={onCancel}>
             Вернуться к списку
           </button>
         )}
