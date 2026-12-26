@@ -80,30 +80,16 @@ sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
 
 ---
 
-## 5. Запуск и установка на Windows (PowerShell)
+## 5. Запуск и установка на Windows (PowerShell — в одну строку)
 
-> **Как вставить код в PowerShell:** нажмите **правую кнопку мыши** внутри окна терминала (или `Shift + Insert`). Если появится окно с предупреждением о вставке нескольких строк — нажмите **«Всё равно вставить»** (*Paste anyway*).
+> Вставьте команду правой кнопкой мыши в окно **PowerShell** и нажмите **`Enter`**.
 
-### А. Быстрый запуск после включения ПК (если программы уже установлены)
+### А. Быстрый запуск после включения ПК (всё в одну строку):
 ```powershell
-cd $HOME\expertise-app
-if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep -Seconds 3 } }
-if ((Get-Command ollama -ErrorAction SilentlyContinue) -and (-not (Get-Process ollama -ErrorAction SilentlyContinue))) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
-docker compose up -d --build
-Start-Sleep -Seconds 3; Start-Process "http://localhost:3000"
+cd $HOME\expertise-app; if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep 3 } }; if ((Get-Command ollama -ErrorAction SilentlyContinue) -and (-not (Get-Process ollama -ErrorAction SilentlyContinue))) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }; docker compose up -d --build; Start-Sleep 3; Start-Process "http://localhost:3000"
 ```
 
-### Б. Полная установка с нуля на Windows (пропускает уже установленные программы)
-Откройте PowerShell от имени администратора (**`Win + R` -> `powershell` -> `Ctrl + Shift + Enter`**) и вставьте:
+### Б. Полная установка с нуля на Windows (всё в одну строку, пропускает уже установленное):
 ```powershell
-foreach ($pkg in @("Git.Git", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Docker.DockerDesktop", "Ollama.Ollama")) { winget list --id $pkg -e *> $null; if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements } }
-$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep -Seconds 3 } }
-if (Get-Command ollama -ErrorAction SilentlyContinue) { if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }; Start-Sleep -Seconds 2; if (-not ((ollama list 2>$null) -match "qwen2.5:1.5b")) { ollama pull qwen2.5:1.5b } }
-cd $HOME; if (-not (Test-Path expertise-app)) { git clone -b dev --single-branch https://github.comsaveskovaolgasergeevna00-collab/expertise-app.git }
-cd expertise-app; git checkout dev
-if (-not (Test-Path .env)) { python -c "import secrets; from pathlib import Path; s=Path('.env.example').read_text(); s=s.replace('POSTGRES_PASSWORD=','POSTGRES_PASSWORD='+secrets.token_hex(16)).replace('POSTGRES_APP_PASSWORD=','POSTGRES_APP_PASSWORD='+secrets.token_hex(16)).replace('SECRET_KEY=','SECRET_KEY='+secrets.token_hex(32)).replace('DEMO_MODE=false','DEMO_MODE=true').replace('COOKIE_SECURE=true','COOKIE_SECURE=false'); Path('.env').write_text(s)" }
-cd frontend; if (-not (Test-Path node_modules)) { npm install --no-audit --no-fund }; npm run build; cd ..
-docker compose up -d --build
-Start-Sleep -Seconds 3; Start-Process "http://localhost:3000"
+foreach ($pkg in @("Git.Git","Python.Python.3.12","OpenJS.NodeJS.LTS","Docker.DockerDesktop","Ollama.Ollama")) { winget list --id $pkg -e *> $null; if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements } }; $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User"); if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep 3 } }; if (Get-Command ollama -ErrorAction SilentlyContinue) { if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }; Start-Sleep 2; if (-not ((ollama list 2>$null) -match "qwen2.5:1.5b")) { ollama pull qwen2.5:1.5b } }; cd $HOME; if (-not (Test-Path expertise-app)) { git clone -b dev --single-branch https://github.comsaveskovaolgasergeevna00-collab/expertise-app.git }; cd expertise-app; git checkout dev; if (-not (Test-Path .env)) { python -c "import secrets; from pathlib import Path; s=Path('.env.example').read_text(); s=s.replace('POSTGRES_PASSWORD=','POSTGRES_PASSWORD='+secrets.token_hex(16)).replace('POSTGRES_APP_PASSWORD=','POSTGRES_APP_PASSWORD='+secrets.token_hex(16)).replace('SECRET_KEY=','SECRET_KEY='+secrets.token_hex(32)).replace('DEMO_MODE=false','DEMO_MODE=true').replace('COOKIE_SECURE=true','COOKIE_SECURE=false'); Path('.env').write_text(s)" }; cd frontend; if (-not (Test-Path node_modules)) { npm install --no-audit --no-fund }; npm run build; cd ..; docker compose up -d --build; Start-Sleep 3; Start-Process "http://localhost:3000"
 ```
