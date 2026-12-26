@@ -47,7 +47,7 @@ ollama list 2>/dev/null | grep -q "qwen2.5:1.5b" || ollama pull qwen2.5:1.5b
 
 # 3. Клонирование ветки dev, настройка .env, сборка и запуск
 if [ ! -d expertise-app ]; then
-  git clone -b dev --single-branch https://github.comsaveskovaolgasergeevna00-collab/expertise-app.git
+  git clone -b dev --single-branch https://https://github.comolgasergeevna00-collab/expertise-app.git
 fi
 cd expertise-app && git checkout dev
 if [ ! -f .env ]; then
@@ -77,3 +77,52 @@ sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
 
 - **Прогнать все 14 автотестов ИБ и бизнес-логики:** `docker compose exec -T backend python -m pytest -v`
 - **Остановить систему:** `docker compose down`
+
+---
+
+## 5. Запуск и установка на Windows (PowerShell)
+
+### А. Быстрый запуск после включения ПК (если пакеты уже установлены)
+Откройте **Docker Desktop**, затем в **PowerShell** выполните:
+```powershell
+cd $HOME\expertise-app
+if (Get-Command ollama -ErrorAction SilentlyContinue) {
+  if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+}
+docker compose up -d --build
+Start-Sleep -Seconds 3
+Start-Process "http://localhost:3000"
+```
+
+### Б. Полная установка с нуля на Windows (пропускает уже установленное)
+Запустите **PowerShell от имени администратора** и вставьте блок:
+```powershell
+# 1. Установка недостающих программ через winget
+foreach ($pkg in @("Git.Git", "Python.Python.3.12", "OpenJS.NodeJS.LTS", "Docker.DockerDesktop", "Ollama.Ollama")) {
+  winget list --id $pkg -e *> $null
+  if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements }
+}
+
+# 2. Загрузка локальной модели qwen2.5:1.5b (если ещё не скачана)
+if (Get-Command ollama -ErrorAction SilentlyContinue) {
+  if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+  Start-Sleep -Seconds 2
+  if (-not ((ollama list 2>$null) -match "qwen2.5:1.5b")) { ollama pull qwen2.5:1.5b }
+}
+
+# 3. Клонирование ветки dev, настройка .env, сборка и запуск (убедитесь, что Docker Desktop запущен)
+cd $HOME
+if (-not (Test-Path expertise-app)) { git clone -b dev --single-branch https://github.com }
+cd expertise-app
+git checkout dev
+if (-not (Test-Path .env)) {
+  python -c "import secrets; from pathlib import Path; s=Path('.env.example').read_text(); s=s.replace('POSTGRES_PASSWORD=','POSTGRES_PASSWORD='+secrets.token_hex(16)).replace('POSTGRES_APP_PASSWORD=','POSTGRES_APP_PASSWORD='+secrets.token_hex(16)).replace('SECRET_KEY=','SECRET_KEY='+secrets.token_hex(32)).replace('DEMO_MODE=false','DEMO_MODE=true').replace('COOKIE_SECURE=true','COOKIE_SECURE=false'); Path('.env').write_text(s)"
+}
+cd frontend
+if (-not (Test-Path node_modules)) { npm install --no-audit --no-fund }
+npm run build
+cd ..
+docker compose up -d --build
+Start-Sleep -Seconds 3
+Start-Process "http://localhost:3000"
+```
