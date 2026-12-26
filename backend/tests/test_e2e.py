@@ -920,3 +920,8 @@ def test_admin_can_list_metadata_and_delete_applications(client: TestClient):
     assert del_r.status_code == 200
     assert del_r.json()["status"] == "deleted"
     assert client.delete(f"/admin/applications/{app_id}", headers={"X-CSRF-Token": csrf_adm}).status_code == 404
+
+    _login(client, "secretary@sirius.ru")
+    assert client.get(f"/applications/{app_id}").status_code == 403
+    assert all(a["id"] != app_id for a in client.get("/applications").json())
+    assert "Заявка для удаления администратором" not in client.get("/applications/export/csv").content.decode("utf-8-sig")

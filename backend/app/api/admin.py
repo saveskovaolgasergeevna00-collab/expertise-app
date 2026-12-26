@@ -1,7 +1,6 @@
 import csv
 import io
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response
@@ -9,7 +8,6 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func, select
 from sqlalchemy.orm import Session, joinedload
 
-from app.core.config import settings
 from app.core.database import get_db
 from app.core.security import (
     get_current_user,
@@ -391,13 +389,10 @@ def delete_admin_application(
     admin_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app or app.status == "archived":
         raise HTTPException(status_code=404, detail="Заявка не найдена или уже перемещена в архив.")
 
-    stored_filenames = db.scalars(
-        select(ApplicationFile.stored_filename).where(ApplicationFile.application_id == app_id)
-    ).all()
     old_status = app.status
     reg_num = app.reg_number
 
@@ -418,12 +413,6 @@ def delete_admin_application(
         ip,
     )
     db.commit()
-
-    for stored_name in []:  # Soft-delete: файлы сохраняются в архиве
-        try:
-            (settings.UPLOAD_DIR / Path(stored_name).name).unlink(missing_ok=True)
-        except OSError:
-            pass
 
     return {"status": "deleted", "id": app_id}
 

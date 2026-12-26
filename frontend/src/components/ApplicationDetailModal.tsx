@@ -461,6 +461,11 @@ export function ApplicationDetailModal({
                   daysLeft={app.working_days_left}
                 />
               </div>
+              {app.submitted_at && (
+                <div>
+                  <span className="muted-sm">Дата подачи:</span> {new Date(app.submitted_at).toLocaleString('ru-RU')}
+                </div>
+              )}
               <div>
                 <span className="muted-sm">Автор:</span> {app.author_name || `ID ${app.author_id}`}
               </div>
@@ -698,16 +703,18 @@ export function ApplicationDetailModal({
                   >
                     Сформировать справку
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn--secondary"
-                    disabled={busy}
-                    onClick={() =>
-                      void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
-                    }
-                  >
-                    Отозвать заявку
-                  </button>
+                  {!app.accepted_at && (
+                    <button
+                      type="button"
+                      className="btn btn--secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        void runAction(() => withdrawApplication(app.id), 'Заявка отозвана.')
+                      }
+                    >
+                      Отозвать заявку
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="btn btn--primary"
@@ -725,7 +732,7 @@ export function ApplicationDetailModal({
               </section>
             )}
 
-            {isOwnApplication && app.status === 'pending' && (
+            {isOwnApplication && app.status === 'pending' && !app.accepted_at && (
               <div className="panel__actions">
                 <button
                   type="button"

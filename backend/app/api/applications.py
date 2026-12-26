@@ -126,7 +126,7 @@ def _can_view_application(db: Session, user: User, app: Application) -> bool:
     # Любой не-админ (автор, эксперт, председатель, секретарь) всегда видит свои собственные заявки
     if app.author_id == user.id:
         return True
-    if user.role == "secretary" and app.status != "draft":
+    if user.role == "secretary" and app.submitted_at is not None and app.status != "draft":
         return True
     if user.role in ("expert", "chair"):
         assigned = db.scalar(
@@ -412,10 +412,10 @@ def list_applications(
         .order_by(Application.id.desc())
     )
 
-    if scope == "mine" or current_user.role == "author":
+    if my_own or scope == "mine" or current_user.role == "author":
         stmt = stmt.where(Application.author_id == current_user.id)
     elif current_user.role == "secretary":
-        stmt = stmt.where(Application.status != "draft")
+        stmt = stmt.where(Application.submitted_at.is_not(None), Application.status != "draft")
         if author_id is not None:
             stmt = stmt.where(Application.author_id == author_id)
     elif current_user.role in ("expert", "chair"):
@@ -466,7 +466,11 @@ def export_registry_csv(
     apps = db.scalars(
         select(Application)
         .options(joinedload(Application.author))
-        .where(Application.status.in_(["approved", "rejected", "archived"]))
+        .where(
+            Application.status.in_(["approved", "archived"]),
+            Application.conclusion_decision == "approved",
+            Application.chair_signed_at.is_not(None),
+        )
         .order_by(Application.id.asc())
     ).all()
 
@@ -590,7 +594,7 @@ def update_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -647,7 +651,7 @@ async def upload_application_file(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -731,7 +735,7 @@ def generate_author_ref(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -806,7 +810,7 @@ def submit_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
@@ -833,12 +837,12 @@ def withdraw_application(
     current_user: User = Depends(require_roles("author", "expert", "chair", "secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.author_id != current_user.id:
         raise HTTPException(status_code=403, detail="Отозвать можно только собственную заявку.")
-    if app.status not in ("draft", "pending", "returned"):
+    if app.status not in ("draft", "pending", "returned") or app.accepted_at is not None:
         raise HTTPException(
             status_code=400,
             detail="Отзыв заявки возможен только до ее приема секретарем КВЭК.",
@@ -1040,7 +1044,7 @@ def return_application(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("pending", "accepted", "reviews_collected", "extra_review"):
@@ -1078,7 +1082,7 @@ def update_application_direction(
     current_user: User = Depends(require_roles("secretary")),
     db: Session = Depends(get_db),
 ):
-    app = db.get(Application, app_id)
+    app = db.get(Application, app_id, with_for_update=True)
     if not app:
         raise HTTPException(status_code=404, detail="Заявка не найдена.")
     if app.status not in ("pending", "accepted"):
