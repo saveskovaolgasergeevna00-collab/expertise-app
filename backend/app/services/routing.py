@@ -192,7 +192,7 @@ def auto_select_commission(db: Session, app: Application) -> dict:
 
     profiles = db.scalars(
         select(ExpertProfile)
-        .where(ExpertProfile.user.has(User.is_active & User.role.in_(("expert", "chair"))))
+        .where(ExpertProfile.user.has(User.is_active & User.role == "expert"))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
     ).all()
 

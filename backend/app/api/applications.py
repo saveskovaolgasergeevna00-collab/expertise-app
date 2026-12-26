@@ -1155,7 +1155,7 @@ def _update_review_status(db: Session, app: Application) -> None:
             ExpertReview.expert_id.in_(active_ids),
         )
     ).all()
-    if len(active_ids) < 3 or len(reviews) != len(active_ids):
+    if len(active_ids) < 2 or len(reviews) != len(active_ids):
         app.status = "in_review"
     else:
         app.status = "extra_review" if requires_extra_review(reviews) else "reviews_collected"
@@ -1464,10 +1464,10 @@ def generate_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 3 or len(reviews) < max(3, len(active_ids)):
+    if len(active_ids) < 2 or len(reviews) < max(2, len(active_ids)):
         raise HTTPException(
             status_code=400,
-            detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 3).",
+            detail="Недостаточно актуальных экспертных мнений от действующего состава комиссии (минимум 2).",
         )
 
     decision, text = assemble_conclusion_text(app, reviews, _review_formulations(db, active_only=False))
@@ -1579,7 +1579,7 @@ def approve_conclusion(
         if active_ids
         else []
     )
-    if len(active_ids) < 3 or len(reviews) != len(active_ids):
+    if len(active_ids) < 2 or len(reviews) != len(active_ids):
         raise HTTPException(status_code=400, detail="Кворум действующей комиссии (минимум 3 эксперта) не собран.")
 
     now = datetime.now(timezone.utc)

@@ -336,17 +336,17 @@ def test_full_e2e_lifecycle_and_documents(client: TestClient):
         json={"apply": True},
     ).json()["application"]
     assert routed["status"] == "in_review"
-    assert len(routed["commission"]) == 3
+    assert len(routed["commission"]) == 2
 
     # До оценки: у эксперта my_reviewed == False, все 3 эксперта ещё не подтвердили
     _login(client, "expert_rob@sirius.ru")
     exp_list_before = client.get("/applications").json()
     target_before = next(a for a in exp_list_before if a["id"] == app_id)
     assert target_before["my_reviewed"] is False
-    assert len(target_before["expert_statuses"]) == 3
+    assert len(target_before["expert_statuses"]) == 2
     assert all(not s["reviewed"] for s in target_before["expert_statuses"])
 
-    for idx, exp_login in enumerate(["expert_rob@sirius.ru", "expert_karabelskiy@sirius.ru", "chair@sirius.ru"]):
+    for idx, exp_login in enumerate(["expert_rob@sirius.ru", "expert_karabelskiy@sirius.ru"]):
         csrf_e = _login(client, exp_login)
         rev_r = client.post(
             f"/applications/{app_id}/reviews",

@@ -442,7 +442,7 @@ def list_experts(
 ):
     profiles = db.scalars(
         select(ExpertProfile)
-        .where(ExpertProfile.user.has(User.role.in_(("expert", "chair"))))
+        .where(ExpertProfile.user.has(User.role == "expert"))
         .options(joinedload(ExpertProfile.user), joinedload(ExpertProfile.deputy_user))
         .order_by(ExpertProfile.is_chair.desc(), ExpertProfile.id.asc())
     ).all()
