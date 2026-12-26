@@ -80,22 +80,44 @@ sleep 3 && xdg-open "http://localhost:3000" >/dev/null 2>&1 &
 
 ---
 
-## 5. Запуск и установка на Windows (через GitHub CLI `gh`)
+## 5. Запуск и установка на Windows (PowerShell)
 
-### Шаг 1. Установка GitHub CLI (`gh`), авторизация и клонирование репозитория
-Откройте **PowerShell** и выполните:
+### А. Быстрый запуск после включения ПК (если пакеты уже установлены)
 ```powershell
-winget install --id GitHub.cli -e --accept-source-agreements --accept-package-agreements
-$env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-gh auth login
-gh repo clone saveskovaolgasergeevna00-collab/expertise-app -- -b dev --single-branch
-cd expertise-app
+cd $HOME\expertise-app
+if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep 3 } }
+if ((Get-Command ollama -ErrorAction SilentlyContinue) -and (-not (Get-Process ollama -ErrorAction SilentlyContinue))) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+docker compose up -d --build
+Start-Sleep 3; Start-Process "http://localhost:3000"
 ```
 
-### Шаг 2. Установка зависимостей, сборка и запуск (пропускает уже установленное)
-В том же окне **PowerShell** выполните:
+### Б. Полная установка с нуля на Windows (через `gh`, пропускает уже установленное)
 ```powershell
-foreach ($pkg in @("Python.Python.3.12","OpenJS.NodeJS.LTS","Docker.DockerDesktop","Ollama.Ollama")) { winget list --id $pkg -e *> $null; if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements } }
+# 1. Установка недостающих пакетов (Git, GitHub CLI, Python, Node.js, Docker, Ollama)
+foreach ($pkg in @("Git.Git","GitHub.cli","Python.Python.3.12","OpenJS.NodeJS.LTS","Docker.DockerDesktop","Ollama.Ollama")) {
+  winget list --id $pkg -e *> $null; if ($LASTEXITCODE -ne 0) { winget install --id $pkg -e --accept-source-agreements --accept-package-agreements }
+}
 $env:Path = [System.Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [System.Environment]::GetEnvironmentVariable("Path","User")
-powershell -ExecutionPolicy Bypass -File .\deploy.ps1
+
+# 2. Авторизация в GitHub CLI и запуск Docker Desktop
+gh auth status *> $null; if ($LASTEXITCODE -ne 0) { gh auth login }
+if (-not (docker info 2>$null)) { Start-Process "$Env:ProgramFiles\Docker\Docker\Docker Desktop.exe"; while (-not (docker info 2>$null)) { Start-Sleep 3 } }
+
+# 3. Установка модели qwen2.5:1.5b в Ollama (если ещё не скачана)
+if (-not (Get-Process ollama -ErrorAction SilentlyContinue)) { Start-Process ollama -ArgumentList "serve" -WindowStyle Hidden }
+Start-Sleep 2; if (-not ((ollama list 2>$null) -match "qwen2.5:1.5b")) { ollama pull qwen2.5:1.5b }
+
+# 4. Клонирование ветки dev, настройка .env, сборка и запуск
+cd $HOME; if (-not (Test-Path expertise-app)) { gh repo clone saveskovaolgasergeevna00-collab/expertise-app -- -b dev --single-branch }
+cd expertise-app; git checkout dev
+if (-not (Test-Path .env)) {
+  $p1 = -join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+  $p2 = -join ((1..16) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+  $sk = -join ((1..32) | ForEach-Object { '{0:x2}' -f (Get-Random -Max 256) })
+  $s = (Get-Content .env.example -Raw) -replace 'POSTGRES_PASSWORD=.*',"POSTGRES_PASSWORD=$p1" -replace 'POSTGRES_APP_PASSWORD=.*',"POSTGRES_APP_PASSWORD=$p2" -replace 'SECRET_KEY=.*',"SECRET_KEY=$sk" -replace 'DEMO_MODE=false','DEMO_MODE=true' -replace 'COOKIE_SECURE=true','COOKIE_SECURE=false'
+  Set-Content .env $s -Encoding UTF8
+}
+cd frontend; if (-not (Test-Path node_modules)) { npm install --no-audit --no-fund }; npm run build; cd ..
+docker compose up -d --build
+Start-Sleep 3; Start-Process "http://localhost:3000"
 ```
